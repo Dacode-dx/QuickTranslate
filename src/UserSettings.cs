@@ -12,6 +12,8 @@ namespace QuickTranslate
         private const string HideOnDeactivateValue = "HideOnDeactivate";
         private const string AnimateOnDeactivateValue = "AnimateOnDeactivate";
         private const string HideOnEscapeValue = "HideOnEscape";
+        private const string SkipBlankLinesValue = "SkipBlankLines";
+        private const string ChannelValue = "Channel";
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValue = "QuickTranslate";
 
@@ -20,11 +22,14 @@ namespace QuickTranslate
         public bool HideOnDeactivate { get; private set; }
         public bool AnimateOnDeactivate { get; private set; }
         public bool HideOnEscape { get; private set; }
+        public bool SkipBlankLines { get; private set; }
+        public Channel SelectedChannel { get; private set; }
 
         public UserSettings()
         {
             Clipboard = Shortcut.DefaultClipboard;
             Capture = Shortcut.DefaultCapture;
+            SkipBlankLines = true;
             try
             {
                 using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))
@@ -33,6 +38,13 @@ namespace QuickTranslate
                     HideOnDeactivate = object.Equals(settings.GetValue(HideOnDeactivateValue), 1);
                     AnimateOnDeactivate = object.Equals(settings.GetValue(AnimateOnDeactivateValue), 1);
                     HideOnEscape = object.Equals(settings.GetValue(HideOnEscapeValue), 1);
+                    SkipBlankLines = !object.Equals(settings.GetValue(SkipBlankLinesValue), 0);
+                    Channel channel;
+                    if (Enum.TryParse(settings.GetValue(ChannelValue) as string, out channel) &&
+                        Enum.IsDefined(typeof(Channel), channel))
+                    {
+                        SelectedChannel = channel;
+                    }
                     var stored = settings.GetValue(ShortcutsValue) as byte[];
                     if (stored == null || stored.Length != 4) return;
                     var clipboard = new Shortcut(stored[0], (ModifierKeys)stored[1]);
@@ -57,7 +69,7 @@ namespace QuickTranslate
         }
 
         public void Save(Shortcut clipboard, Shortcut capture, bool startup,
-            bool hideOnDeactivate, bool animateOnDeactivate, bool hideOnEscape)
+            bool hideOnDeactivate, bool animateOnDeactivate, bool hideOnEscape, bool skipBlankLines, Channel channel)
         {
             using (var settings = Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
@@ -65,6 +77,8 @@ namespace QuickTranslate
                 var previousHideOnDeactivate = settings.GetValue(HideOnDeactivateValue) as int?;
                 var previousAnimateOnDeactivate = settings.GetValue(AnimateOnDeactivateValue) as int?;
                 var previousHideOnEscape = settings.GetValue(HideOnEscapeValue) as int?;
+                var previousSkipBlankLines = settings.GetValue(SkipBlankLinesValue) as int?;
+                var previousChannel = settings.GetValue(ChannelValue) as string;
                 try
                 {
                     settings.SetValue(ShortcutsValue, new[]
@@ -75,6 +89,8 @@ namespace QuickTranslate
                     settings.SetValue(HideOnDeactivateValue, hideOnDeactivate ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(AnimateOnDeactivateValue, animateOnDeactivate ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(HideOnEscapeValue, hideOnEscape ? 1 : 0, RegistryValueKind.DWord);
+                    settings.SetValue(SkipBlankLinesValue, skipBlankLines ? 1 : 0, RegistryValueKind.DWord);
+                    settings.SetValue(ChannelValue, channel.ToString(), RegistryValueKind.String);
                     using (var run = startup ? Registry.CurrentUser.CreateSubKey(RunKey) :
                         Registry.CurrentUser.OpenSubKey(RunKey, true))
                     {
@@ -96,6 +112,9 @@ namespace QuickTranslate
                     RestoreFlag(settings, HideOnDeactivateValue, previousHideOnDeactivate);
                     RestoreFlag(settings, AnimateOnDeactivateValue, previousAnimateOnDeactivate);
                     RestoreFlag(settings, HideOnEscapeValue, previousHideOnEscape);
+                    RestoreFlag(settings, SkipBlankLinesValue, previousSkipBlankLines);
+                    if (previousChannel == null) settings.DeleteValue(ChannelValue, false);
+                    else settings.SetValue(ChannelValue, previousChannel, RegistryValueKind.String);
                     throw;
                 }
             }
@@ -104,6 +123,8 @@ namespace QuickTranslate
             HideOnDeactivate = hideOnDeactivate;
             AnimateOnDeactivate = animateOnDeactivate;
             HideOnEscape = hideOnEscape;
+            SkipBlankLines = skipBlankLines;
+            SelectedChannel = channel;
         }
 
         private static void RestoreFlag(RegistryKey settings, string name, int? previous)

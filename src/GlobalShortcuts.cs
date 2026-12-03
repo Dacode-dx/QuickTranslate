@@ -40,11 +40,17 @@ namespace QuickTranslate
 
         public override string ToString()
         {
+            return ModifierPrefix(Modifiers) + (Key >= (int)Keys.F1 ? ((Keys)Key).ToString() : ((char)Key).ToString());
+        }
+
+        public static string ModifierPrefix(ModifierKeys modifiers)
+        {
             string prefix = "";
-            if ((Modifiers & ModifierKeys.Control) != 0) prefix += "Ctrl+";
-            if ((Modifiers & ModifierKeys.Alt) != 0) prefix += "Alt+";
-            if ((Modifiers & ModifierKeys.Shift) != 0) prefix += "Shift+";
-            return prefix + (Key >= (int)Keys.F1 ? ((Keys)Key).ToString() : ((char)Key).ToString());
+            if ((modifiers & ModifierKeys.Control) != 0) prefix += "Ctrl+";
+            if ((modifiers & ModifierKeys.Alt) != 0) prefix += "Alt+";
+            if ((modifiers & ModifierKeys.Shift) != 0) prefix += "Shift+";
+            if ((modifiers & ModifierKeys.Windows) != 0) prefix += "Win+";
+            return prefix;
         }
     }
 

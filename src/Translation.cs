@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
@@ -112,7 +113,7 @@ namespace QuickTranslate
 
         public static async Task<string> TranslateAsync(
             string source, Language from, Language to, TranslationService service,
-            ChannelCredentials credentials, CancellationToken token)
+            ChannelCredentials credentials, bool skipBlankLines, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (from == to) return source;
@@ -122,7 +123,7 @@ namespace QuickTranslate
             }
             var job = new Job(service, from, to, credentials);
             string cacheKey = source.Length <= MaxCacheableLength
-                ? service.Channel + ":" + from.Code + "|" + to.Code + ":" + source : null;
+                ? service.Channel + ":" + from.Code + "|" + to.Code + ":" + skipBlankLines + ":" + source : null;
             if (cacheKey != null)
             {
                 lock (Recent)
@@ -136,30 +137,30 @@ namespace QuickTranslate
             using (var work = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
                 var batches = new List<Task>();
-                int index = 0;
-                while (index < lines.Length)
+                var indexes = new List<int>();
+                var batch = new List<string>();
+                int bytes = 0;
+                for (int index = 0; index < lines.Length; index += 2)
                 {
-                    if (string.IsNullOrWhiteSpace(lines[index]))
-                    {
-                        index += 2;
-                        continue;
-                    }
+                    string line = lines[index].Trim();
+                    if (line.Length == 0 && skipBlankLines) continue;
 
-                    int start = index;
-                    int bytes = Encoding.UTF8.GetByteCount(lines[index].Trim());
-                    index += 2;
-                    if (bytes <= service.SegmentBytes)
+                    int lineBytes = Encoding.UTF8.GetByteCount(line);
+                    if (batch.Count > 0 && (line.Length == 0 || bytes + 1 + lineBytes > service.SegmentBytes))
                     {
-                        while (index < lines.Length && !string.IsNullOrWhiteSpace(lines[index]))
-                        {
-                            int next = 1 + Encoding.UTF8.GetByteCount(lines[index].Trim());
-                            if (bytes + next > service.SegmentBytes) break;
-                            bytes += next;
-                            index += 2;
-                        }
+                        batches.Add(TranslateBatchAsync(lines, indexes, batch, job, work));
+                        indexes = new List<int>();
+                        batch = new List<string>();
+                        bytes = 0;
                     }
-                    batches.Add(TranslateBatchAsync(lines, start, index, job, work));
+                    if (line.Length == 0) continue;
+
+                    if (batch.Count > 0) bytes++;
+                    bytes += lineBytes;
+                    indexes.Add(index);
+                    batch.Add(line);
                 }
+                if (batch.Count > 0) batches.Add(TranslateBatchAsync(lines, indexes, batch, job, work));
                 await Task.WhenAll(batches).ConfigureAwait(false);
             }
             token.ThrowIfCancellationRequested();
@@ -188,39 +189,32 @@ namespace QuickTranslate
             }
         }
 
-        private static async Task TranslateBatchAsync(string[] lines, int start, int end, Job job,
-            CancellationTokenSource work)
+        private static async Task TranslateBatchAsync(string[] lines, List<int> indexes, List<string> batch,
+            Job job, CancellationTokenSource work)
         {
             try
             {
-                var batch = new List<string>();
-                for (int index = start; index < end; index += 2) batch.Add(lines[index].Trim());
+                string[] results = null;
                 if (batch.Count > 1)
                 {
                     string translated = await TranslateSegmentAsync(string.Join("\n", batch), job, work.Token)
                         .ConfigureAwait(false);
-                    string[] response = LineBreaks.Split(translated);
-                    bool matchingLines = response.Length == 2 * batch.Count - 1;
-                    for (int index = 0; matchingLines && index < response.Length; index += 2)
-                    {
-                        matchingLines = !string.IsNullOrWhiteSpace(response[index]);
-                    }
-                    if (matchingLines)
-                    {
-                        for (int index = start; index < end; index += 2)
-                        {
-                            lines[index] = RestoreWhitespace(lines[index], response[index - start].Trim());
-                        }
-                        return;
-                    }
+                    string[] response = LineBreaks.Split(translated)
+                        .Where(line => !string.IsNullOrWhiteSpace(line)).ToArray();
+                    if (response.Length == batch.Count) results = response.Select(line => line.Trim()).ToArray();
                 }
 
-                var jobs = new List<Task<string>>(batch.Count);
-                foreach (string line in batch) jobs.Add(TranslateLineAsync(line, job, work.Token));
-                string[] results = await Task.WhenAll(jobs).ConfigureAwait(false);
-                for (int index = start; index < end; index += 2)
+                if (results == null)
                 {
-                    lines[index] = RestoreWhitespace(lines[index], results[(index - start) / 2]);
+                    var jobs = new List<Task<string>>(batch.Count);
+                    foreach (string line in batch) jobs.Add(TranslateLineAsync(line, job, work.Token));
+                    results = await Task.WhenAll(jobs).ConfigureAwait(false);
+                }
+
+                for (int index = 0; index < indexes.Count; index++)
+                {
+                    int lineIndex = indexes[index];
+                    lines[lineIndex] = RestoreWhitespace(lines[lineIndex], results[index]);
                 }
             }
             catch
@@ -253,7 +247,7 @@ namespace QuickTranslate
             return translated + chunk.Substring(text.Length);
         }
 
-        private static string RestoreWhitespace(string original, string translated)
+        internal static string RestoreWhitespace(string original, string translated)
         {
             int start = original.Length - original.TrimStart().Length;
             int end = original.TrimEnd().Length;

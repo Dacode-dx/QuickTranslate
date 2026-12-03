@@ -1,6 +1,8 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -11,13 +13,17 @@ namespace QuickTranslate
     {
         private readonly CheckBox startup;
         private readonly CheckBox hideOnDeactivate;
-        private readonly TextBox clipboardField;
-        private readonly TextBox captureField;
+        private readonly ShortcutEditor clipboardEditor;
+        private readonly ShortcutEditor captureEditor;
         private readonly TextBlock feedback;
-        private Shortcut clipboard;
-        private Shortcut capture;
+        private readonly Button save;
+        private readonly bool shortcutsAvailable;
+        private ShortcutEditor recording;
 
-        public SettingsWindow(Window owner, UserSettings settings)
+        public bool CredentialsChanged { get; private set; }
+        public bool ActiveCredentialsChanged { get; private set; }
+
+        public SettingsWindow(Window owner, UserSettings settings, ChannelSettings channelSettings, bool shortcutsAvailable)
         {
             Owner = owner;
             Title = "轻译设置";
@@ -25,22 +31,56 @@ namespace QuickTranslate
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;
             SizeToContent = SizeToContent.Height;
+            MaxHeight = SystemParameters.WorkArea.Height;
             Width = 430;
             FontFamily = owner.FontFamily;
-            FontSize = 14;
+            FontSize = 13;
             Background = owner.Background;
             Foreground = owner.Foreground;
+            this.shortcutsAvailable = shortcutsAvailable;
 
-            clipboard = settings.Clipboard;
-            capture = settings.Capture;
-            var layout = new StackPanel { Margin = new Thickness(24, 22, 24, 22) };
-            Content = layout;
+            var layout = new StackPanel { Margin = new Thickness(18, 14, 18, 14) };
+            Content = new ScrollViewer { Content = layout, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+            var channelRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
+            layout.Children.Add(channelRow);
+            var channelLabel = new TextBlock { Text = "翻译渠道", Width = 110, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(channelLabel, Dock.Left);
+            channelRow.Children.Add(channelLabel);
+            var configure = AddButton(channelRow, owner, "渠道设置", "Action", Dock.Right);
+            configure.Height = 30;
+            configure.Margin = new Thickness(8, 0, 0, 0);
+            var channelChoice = new ComboBox
+            {
+                ItemsSource = TranslationService.All, DisplayMemberPath = "Name",
+                SelectedItem = TranslationService.All.First(service => service.Channel == settings.SelectedChannel),
+                Height = 30, Style = (Style)owner.FindResource("Choice")
+            };
+            AutomationProperties.SetName(channelChoice, "翻译渠道");
+            channelRow.Children.Add(channelChoice);
+            Action updateChannelButton = () =>
+            {
+                var service = (TranslationService)channelChoice.SelectedItem;
+                configure.IsEnabled = service.SecretLabel != null;
+                configure.ToolTip = channelSettings.Get(service) == null
+                    ? "填写" + service.Name + "的 API 凭据" : "修改" + service.Name + "的 API 凭据";
+            };
+            channelChoice.SelectionChanged += (sender, args) => updateChannelButton();
+            updateChannelButton();
+            configure.Click += (sender, args) =>
+            {
+                var service = (TranslationService)channelChoice.SelectedItem;
+                if (new ChannelSettingsWindow(this, service, channelSettings).ShowDialog() != true) return;
+                CredentialsChanged = true;
+                ActiveCredentialsChanged |= service.Channel == settings.SelectedChannel;
+                updateChannelButton();
+            };
             startup = new CheckBox { Content = "开机自启动", IsChecked = settings.IsStartupEnabled() };
             layout.Children.Add(startup);
             var muted = (Brush)owner.FindResource("Muted");
             layout.Children.Add(new TextBlock
             {
-                Text = "登录 Windows 后自动进入系统托盘。", Foreground = muted, Margin = new Thickness(20, 5, 0, 20)
+                Text = "登录 Windows 后自动进入系统托盘。", Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
             });
             hideOnDeactivate = new CheckBox
             {
@@ -50,7 +90,7 @@ namespace QuickTranslate
             layout.Children.Add(hideOnDeactivate);
             layout.Children.Add(new TextBlock
             {
-                Text = "切换到其他应用时收起到系统托盘。", Foreground = muted, Margin = new Thickness(20, 5, 0, 9)
+                Text = "切换到其他应用时收起到系统托盘。", Foreground = muted, Margin = new Thickness(20, 4, 0, 6)
             });
             var animateOnDeactivate = new CheckBox
             {
@@ -65,102 +105,182 @@ namespace QuickTranslate
             layout.Children.Add(new TextBlock
             {
                 Text = "开启后，主窗口会保持在普通窗口上方。",
-                Foreground = muted, Margin = new Thickness(40, 5, 0, 20)
+                Foreground = muted, Margin = new Thickness(40, 4, 0, 11)
             });
             var hideOnEscape = new CheckBox
             {
                 Content = "按 Esc 隐藏主窗口",
                 IsChecked = settings.HideOnEscape,
-                Margin = new Thickness(0, 0, 0, 20)
+                Margin = new Thickness(0, 0, 0, 11)
             };
             layout.Children.Add(hideOnEscape);
-            clipboardField = AddShortcutField(layout, "剪贴板翻译", clipboard);
-            captureField = AddShortcutField(layout, "截图翻译", capture);
-            clipboardField.PreviewKeyDown += (sender, args) => ReadShortcut(args, clipboardField, ref clipboard);
-            captureField.PreviewKeyDown += (sender, args) => ReadShortcut(args, captureField, ref capture);
+            var skipBlankLines = new CheckBox
+            {
+                Content = "翻译时跳过空行",
+                IsChecked = settings.SkipBlankLines
+            };
+            layout.Children.Add(skipBlankLines);
             layout.Children.Add(new TextBlock
             {
-                Text = "选中输入框后按快捷键。支持 F1–F12，或用 Ctrl / Alt / Shift 搭配字母和数字。",
-                TextWrapping = TextWrapping.Wrap, Foreground = muted, Margin = new Thickness(0, 4, 0, 0)
+                Text = "合并空行两侧的文字请求，译文保留原有空行。",
+                Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
             });
+            layout.Children.Add(new TextBlock
+            {
+                Text = "快捷键", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 8)
+            });
+            clipboardEditor = AddShortcutEditor(layout, "剪贴板翻译", settings.Clipboard);
+            captureEditor = AddShortcutEditor(layout, "截图翻译", settings.Capture);
             feedback = new TextBlock
             {
-                Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0)
+                TextWrapping = TextWrapping.Wrap, MinHeight = 36, Margin = new Thickness(0, 2, 0, 0)
             };
+            AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
             layout.Children.Add(feedback);
 
-            var row = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 13, 0, 0) };
+            var row = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 8, 0, 0) };
             layout.Children.Add(row);
             var reset = AddButton(row, owner, "恢复默认快捷键", "Action", Dock.Left);
             reset.Click += (sender, args) =>
             {
-                clipboard = Shortcut.DefaultClipboard;
-                capture = Shortcut.DefaultCapture;
-                clipboardField.Text = clipboard.ToString();
-                captureField.Text = capture.ToString();
-                feedback.Text = "";
+                StopRecording();
+                clipboardEditor.SetShortcut(Shortcut.DefaultClipboard);
+                captureEditor.SetShortcut(Shortcut.DefaultCapture);
+                UpdateShortcutFeedback();
             };
-            var save = AddButton(row, owner, "保存", "Primary", Dock.Right);
+            save = AddButton(row, owner, "保存", "Primary", Dock.Right);
             save.IsDefault = true;
+            UpdateShortcutFeedback();
+            Deactivated += (sender, args) => StopRecording();
             var cancel = AddButton(row, owner, "取消", "Action", Dock.Right);
             cancel.Margin = new Thickness(0, 0, 8, 0);
             cancel.IsCancel = true;
             save.Click += (sender, args) =>
             {
+                var clipboard = clipboardEditor.Shortcut;
+                var capture = captureEditor.Shortcut;
                 if (clipboard.Matches(capture))
                 {
-                    feedback.Text = "两项翻译功能需要使用不同的快捷键。";
+                    UpdateShortcutFeedback();
                     return;
                 }
                 try
                 {
                     settings.Save(clipboard, capture, startup.IsChecked == true,
                         hideOnDeactivate.IsChecked == true, animateOnDeactivate.IsChecked == true,
-                        hideOnEscape.IsChecked == true);
+                        hideOnEscape.IsChecked == true, skipBlankLines.IsChecked == true,
+                        ((TranslationService)channelChoice.SelectedItem).Channel);
                     DialogResult = true;
                 }
                 catch (Exception error)
                 {
                     if (!ChannelSettings.IsSettingsError(error)) throw;
-                    feedback.Text = "无法保存设置，请检查当前 Windows 用户的权限。";
+                    SetFeedback("无法保存设置，请检查当前 Windows 用户的权限。", "Error");
                 }
             };
         }
 
-        private void ReadShortcut(KeyEventArgs args, TextBox field, ref Shortcut shortcut)
+        private ShortcutEditor AddShortcutEditor(Panel layout, string label, Shortcut shortcut)
         {
-            var key = args.Key == Key.System ? args.SystemKey : args.Key;
-            if (key == Key.Tab || key == Key.Escape || key == Key.Enter) return;
+            var editor = new ShortcutEditor(Owner, label, shortcut);
+            layout.Children.Add(editor);
+            editor.Edit.Click += (sender, args) =>
+            {
+                bool wasRecording = recording == editor;
+                StopRecording();
+                if (wasRecording) return;
+                editor.Edit.Focus();
+                recording = editor;
+                editor.ShowRecording(Keyboard.Modifiers);
+                UpdateShortcutFeedback();
+            };
+            editor.Edit.LostKeyboardFocus += (sender, args) =>
+            {
+                if (recording == editor) StopRecording();
+            };
+            editor.Edit.PreviewKeyDown += (sender, args) => ReadShortcut(editor, args);
+            editor.Edit.PreviewKeyUp += (sender, args) =>
+            {
+                if (recording == editor && IsModifier(GetKey(args))) editor.ShowRecording(Keyboard.Modifiers);
+            };
+            return editor;
+        }
+
+        private void ReadShortcut(ShortcutEditor editor, KeyEventArgs args)
+        {
+            if (recording != editor) return;
+            var key = GetKey(args);
+            if (key == Key.Tab) return;
             args.Handled = true;
-            if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
-                key == Key.LeftShift || key == Key.RightShift) return;
+            if (args.IsRepeat) return;
+            if (key == Key.Escape)
+            {
+                StopRecording();
+                return;
+            }
+            if (IsModifier(key))
+            {
+                editor.ShowRecording(Keyboard.Modifiers);
+                UpdateShortcutFeedback();
+                return;
+            }
             var pressed = new Shortcut(KeyInterop.VirtualKeyFromKey(key), Keyboard.Modifiers);
             if (!pressed.IsValid)
             {
-                feedback.Text = "请选择功能键，或按住 Ctrl、Alt、Shift 后再按字母或数字。";
+                SetFeedback("请按 F1–F12，或用 Ctrl / Alt / Shift 搭配字母、数字。", "Error");
                 return;
             }
-            shortcut = pressed;
-            field.Text = shortcut.ToString();
-            feedback.Text = "";
+            StopRecording(pressed);
         }
 
-        private static TextBox AddShortcutField(Panel layout, string label, Shortcut shortcut)
+        private void StopRecording(Shortcut? shortcut = null)
         {
-            var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-            var caption = new TextBlock { Text = label, Width = 132, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(caption, Dock.Left);
-            row.Children.Add(caption);
-            var field = new TextBox
+            if (recording == null) return;
+            recording.SetShortcut(shortcut ?? recording.Shortcut);
+            recording = null;
+            UpdateShortcutFeedback();
+        }
+
+        private void UpdateShortcutFeedback()
+        {
+            save.IsEnabled = recording == null;
+            if (recording != null)
             {
-                Text = shortcut.ToString(), IsReadOnly = true, Height = 32,
-                Padding = new Thickness(8, 0, 8, 0), VerticalContentAlignment = VerticalAlignment.Center
-            };
-            InputMethod.SetIsInputMethodEnabled(field, false);
-            AutomationProperties.SetName(field, label + "快捷键");
-            row.Children.Add(field);
-            layout.Children.Add(row);
-            return field;
+                SetFeedback("正在录入，按下新的快捷键。按 Esc 取消。", "Accent");
+            }
+            else if (clipboardEditor.Shortcut.Matches(captureEditor.Shortcut))
+            {
+                SetFeedback("两项翻译功能用了相同的快捷键，请更改其中一项。", "Error");
+            }
+            else if (!shortcutsAvailable)
+            {
+                SetFeedback("全局快捷键当前不可用。", "Error");
+            }
+            else
+            {
+                SetFeedback("支持 F1–F12，或用 Ctrl / Alt / Shift 搭配字母、数字。", "Muted");
+            }
+        }
+
+        private void SetFeedback(string message, string brush)
+        {
+            feedback.Text = message;
+            feedback.Foreground = (Brush)Owner.FindResource(brush);
+            var peer = UIElementAutomationPeer.FromElement(feedback);
+            if (peer != null) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+
+        private static Key GetKey(KeyEventArgs args)
+        {
+            if (args.Key == Key.System) return args.SystemKey;
+            if (args.Key == Key.ImeProcessed) return args.ImeProcessedKey;
+            return args.Key;
+        }
+
+        private static bool IsModifier(Key key)
+        {
+            return key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftAlt || key == Key.RightAlt ||
+                key == Key.LeftShift || key == Key.RightShift || key == Key.LWin || key == Key.RWin;
         }
 
         private static Button AddButton(DockPanel row, Window owner, string label, string style, Dock dock)
@@ -169,6 +289,71 @@ namespace QuickTranslate
             DockPanel.SetDock(button, dock);
             row.Children.Add(button);
             return button;
+        }
+
+        private sealed class ShortcutEditor : DockPanel
+        {
+            private readonly string label;
+            private readonly TextBlock value;
+            private readonly Border keyDisplay;
+            private readonly Brush surface;
+            private readonly Brush stroke;
+            private readonly Brush ink;
+            private readonly Brush accentTint;
+            private readonly Brush accent;
+
+            public Button Edit { get; private set; }
+            public Shortcut Shortcut { get; private set; }
+
+            public ShortcutEditor(Window owner, string label, Shortcut shortcut)
+            {
+                this.label = label;
+                surface = (Brush)owner.FindResource("Surface");
+                stroke = (Brush)owner.FindResource("Stroke");
+                ink = (Brush)owner.FindResource("Ink");
+                accentTint = (Brush)owner.FindResource("AccentTint");
+                accent = (Brush)owner.FindResource("Accent");
+
+                Margin = new Thickness(0, 0, 0, 7);
+                var caption = new TextBlock { Text = label, Width = 110, VerticalAlignment = VerticalAlignment.Center };
+                SetDock(caption, Dock.Left);
+                Children.Add(caption);
+                Edit = AddButton(this, owner, "更改", "Action", Dock.Right);
+                Edit.Width = 80;
+                Edit.Height = 32;
+                Edit.Margin = new Thickness(8, 0, 0, 0);
+                InputMethod.SetIsInputMethodEnabled(Edit, false);
+                value = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+                keyDisplay = new Border
+                {
+                    Height = 32, CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1), Padding = new Thickness(10, 0, 10, 0), Child = value
+                };
+                Children.Add(keyDisplay);
+                SetShortcut(shortcut);
+            }
+
+            public void SetShortcut(Shortcut shortcut)
+            {
+                Shortcut = shortcut;
+                value.Text = shortcut.ToString().Replace("+", " + ");
+                value.Foreground = ink;
+                keyDisplay.Background = surface;
+                keyDisplay.BorderBrush = stroke;
+                Edit.Content = "更改";
+                AutomationProperties.SetName(Edit, "更改" + label + "快捷键，当前 " + value.Text);
+            }
+
+            public void ShowRecording(ModifierKeys modifiers)
+            {
+                var prefix = Shortcut.ModifierPrefix(modifiers);
+                value.Text = prefix.Length == 0 ? "请按快捷键…" : prefix.Replace("+", " + ") + "…";
+                value.Foreground = accent;
+                keyDisplay.Background = accentTint;
+                keyDisplay.BorderBrush = accent;
+                Edit.Content = "取消录入";
+                AutomationProperties.SetName(Edit, "取消录入" + label + "快捷键");
+            }
         }
     }
 }

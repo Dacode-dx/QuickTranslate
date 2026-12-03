@@ -22,8 +22,8 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("轻译")]
 [assembly: AssemblyDescription("Windows 桌面文字与图片翻译")]
-[assembly: AssemblyVersion("1.6.7.0")]
-[assembly: AssemblyFileVersion("1.6.7.0")]
+[assembly: AssemblyVersion("1.6.15.0")]
+[assembly: AssemblyFileVersion("1.6.15.0")]
 
 namespace QuickTranslate
 {
@@ -34,7 +34,6 @@ namespace QuickTranslate
         private readonly TextBox output;
         private readonly ComboBox from;
         private readonly ComboBox to;
-        private readonly ComboBox channelChoice;
         private readonly ChannelSettings channelSettings = new ChannelSettings();
         private readonly UserSettings settings = new UserSettings();
         private readonly TextBlock status;
@@ -52,6 +51,11 @@ namespace QuickTranslate
         private bool closed;
         private bool manualSource;
         private bool manualTarget;
+
+        private TranslationService ActiveService
+        {
+            get { return TranslationService.All.First(service => service.Channel == settings.SelectedChannel); }
+        }
 
         [STAThread]
         private static void Main(string[] args)
@@ -115,14 +119,13 @@ namespace QuickTranslate
             output = Find<TextBox>("OutputText");
             from = Find<ComboBox>("FromLanguage");
             to = Find<ComboBox>("ToLanguage");
-            channelChoice = Find<ComboBox>("ChannelChoice");
             status = Find<TextBlock>("StatusText");
             var trayMenu = new Forms.ContextMenuStrip();
             trayMenu.Items.Add("打开轻译", null, (sender, args) => Reveal());
-            trayMenu.Items.Add("设置", null, (sender, args) =>
+            trayMenu.Items.Add("设置", null, async (sender, args) =>
             {
                 Reveal();
-                EditSettings();
+                await EditSettingsAsync();
             });
             trayMenu.Items.Add("退出轻译", null, (sender, args) => window.Close());
             var icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
@@ -139,7 +142,10 @@ namespace QuickTranslate
                 Icon = icon ?? System.Drawing.SystemIcons.Application,
                 ContextMenuStrip = trayMenu
             };
-            trayIcon.DoubleClick += (sender, args) => Reveal();
+            trayIcon.MouseClick += (sender, args) =>
+            {
+                if (args.Button == Forms.MouseButtons.Left) Reveal();
+            };
             window.Closed += (sender, args) =>
             {
                 trayIcon.Dispose();
@@ -150,12 +156,8 @@ namespace QuickTranslate
             from.ItemsSource = languages;
             to.ItemsSource = languages;
             SetLanguages(Language.English, Language.SimplifiedChinese);
-            channelChoice.ItemsSource = TranslationService.All;
-            channelChoice.SelectedItem = TranslationService.All.First(service => service.Channel == channelSettings.Selected);
-            UpdateChannelControls();
-            channelChoice.SelectionChanged += async (sender, args) => await ChangeChannelAsync();
-            Find<Button>("ChannelSettingsButton").Click += async (sender, args) => await EditChannelAsync();
-            Find<Button>("SettingsButton").Click += (sender, args) => EditSettings();
+            UpdateChannelStatus();
+            Find<Button>("SettingsButton").Click += async (sender, args) => await EditSettingsAsync();
             WindowChrome.SetWindowChrome(window, new WindowChrome
             {
                 CaptionHeight = 0,
@@ -169,13 +171,9 @@ namespace QuickTranslate
                 if (args.ClickCount == 2) ToggleMaximize();
                 else window.DragMove();
             };
-            Find<Button>("MinimizeButton").Click += (sender, args) => window.WindowState = WindowState.Minimized;
-            Find<Button>("MaximizeButton").Click += (sender, args) => ToggleMaximize();
             Find<Button>("CloseButton").Click += (sender, args) => HideToTray();
             window.Deactivated += (sender, args) => HideIfInactive();
             window.Activated += (sender, args) => UpdateAnimationLayer();
-            Find<Button>("CaptureButton").Click += async (sender, args) => await CaptureAsync();
-            Find<Button>("OpenButton").Click += async (sender, args) => await ChooseImageAsync();
             Find<Button>("SwapButton").Click += (sender, args) => SwitchLanguages();
             Find<Button>("ClearButton").Click += (sender, args) =>
             {
@@ -247,7 +245,7 @@ namespace QuickTranslate
                     else await TranslateClipboardAsync();
                 }));
             });
-            UpdateShortcutHints();
+
             window.Closed += (sender, args) =>
             {
                 closed = true;
@@ -256,32 +254,37 @@ namespace QuickTranslate
             };
         }
 
-        private void UpdateShortcutHints()
+        private async Task EditSettingsAsync()
         {
-            string suffix = shortcuts.IsInstalled ? "" : " 不可用";
-            Find<TextBlock>("TextHint").Text = settings.Clipboard.ToString() + suffix;
-            Find<TextBlock>("CaptureHint").Text = settings.Capture.ToString() + suffix;
-        }
-
-        private void EditSettings()
-        {
+            Channel previousChannel = settings.SelectedChannel;
+            SettingsWindow dialog;
             shortcuts.Paused = true;
             try
             {
-                var dialog = new SettingsWindow(window, settings);
-                if (ShowModal(() => dialog.ShowDialog()) != true) return;
-                shortcuts.Clipboard = settings.Clipboard;
-                shortcuts.Capture = settings.Capture;
-                UpdateShortcutHints();
+                dialog = new SettingsWindow(window, settings, channelSettings, shortcuts.IsInstalled);
+                if (ShowModal(() => dialog.ShowDialog()) == true)
+                {
+                    shortcuts.Clipboard = settings.Clipboard;
+                    shortcuts.Capture = settings.Capture;
+                }
             }
             catch (Exception error)
             {
                 if (!ChannelSettings.IsSettingsError(error)) throw;
                 SetStatus("无法读取设置，请检查当前 Windows 用户的权限。", true);
+                return;
             }
             finally
             {
                 shortcuts.Paused = false;
+            }
+
+            if (dialog.CredentialsChanged) Translation.ClearCache();
+            UpdateChannelStatus();
+            if ((settings.SelectedChannel != previousChannel || dialog.ActiveCredentialsChanged) &&
+                !recognizing && !detectingClipboard && !string.IsNullOrWhiteSpace(input.Text))
+            {
+                await TranslateAsync();
             }
         }
 
@@ -412,6 +415,12 @@ namespace QuickTranslate
         private async void HandleKey(object sender, KeyEventArgs e)
         {
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (e.Key == Key.O)
+            {
+                e.Handled = true;
+                await ChooseImageAsync();
+                return;
+            }
             if (e.Key == Key.Enter && !(e.OriginalSource is ComboBoxItem))
             {
                 e.Handled = true;
@@ -588,7 +597,8 @@ namespace QuickTranslate
             if (string.IsNullOrWhiteSpace(input.Text)) return;
             var work = BeginWork();
             string original = input.Text;
-            var service = (TranslationService)channelChoice.SelectedItem;
+            bool skipBlankLines = settings.SkipBlankLines;
+            var service = ActiveService;
             output.Clear();
             try
             {
@@ -605,13 +615,13 @@ namespace QuickTranslate
                 if (work.IsCancellationRequested) return;
                 if (entry != null)
                 {
-                    output.Text = entry;
+                    output.Text = skipBlankLines ? Translation.RestoreWhitespace(original, entry) : entry;
                     SetStatus("本地词典 · CC-CEDICT");
                     return;
                 }
                 SetStatus(service.Name + " · 正在翻译…");
                 string result = await Translation.TranslateAsync(original, source, target,
-                    service, channelSettings.Get(service), work.Token);
+                    service, channelSettings.Get(service), skipBlankLines, work.Token);
                 if (work.IsCancellationRequested) return;
                 output.Text = result;
                 SetStatus(source == target ? "原文和译文语言相同。" : "翻译完成 · " + service.Name);
@@ -638,46 +648,10 @@ namespace QuickTranslate
             }
         }
 
-        private async Task ChangeChannelAsync()
+        private void UpdateChannelStatus()
         {
-            var service = (TranslationService)channelChoice.SelectedItem;
-            UpdateChannelControls();
-            try
-            {
-                channelSettings.Select(service.Channel);
-            }
-            catch (Exception error)
-            {
-                if (!ChannelSettings.IsSettingsError(error)) throw;
-                SetStatus("已切换到" + service.Name + "，但无法保存渠道选择。", true);
-            }
-            if (!recognizing && !detectingClipboard && !string.IsNullOrWhiteSpace(input.Text))
-            {
-                await TranslateAsync();
-            }
-        }
-
-        private async Task EditChannelAsync()
-        {
-            var service = (TranslationService)channelChoice.SelectedItem;
-            var dialog = new ChannelSettingsWindow(window, service, channelSettings);
-            if (ShowModal(() => dialog.ShowDialog()) != true) return;
-            UpdateChannelControls();
-            Translation.ClearCache();
-            if (!recognizing && !detectingClipboard && !string.IsNullOrWhiteSpace(input.Text))
-            {
-                await TranslateAsync();
-            }
-        }
-
-        private void UpdateChannelControls()
-        {
-            var service = (TranslationService)channelChoice.SelectedItem;
-            bool needsCredentials = service.SecretLabel != null;
-            bool configured = !needsCredentials || channelSettings.Get(service) != null;
-            var button = Find<Button>("ChannelSettingsButton");
-            button.IsEnabled = needsCredentials;
-            button.ToolTip = configured ? "设置当前翻译渠道的 API 凭据" : "请填写" + service.Name + "的 API 凭据";
+            var service = ActiveService;
+            bool configured = service.SecretLabel == null || channelSettings.Get(service) != null;
             Find<TextBlock>("ChannelStatus").Text = service.Name + (configured ? " · 在线翻译" : " · 待配置 API");
         }
 
@@ -771,7 +745,7 @@ namespace QuickTranslate
 
         private void SetStatus(string message, bool isError = false)
         {
-            status.Foreground = isError ? Brushes.Firebrick : (Brush)window.Resources["Muted"];
+            status.Foreground = (Brush)window.Resources[isError ? "Error" : "Muted"];
             status.Text = message;
         }
     }

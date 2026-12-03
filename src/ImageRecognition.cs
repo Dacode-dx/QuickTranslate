@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Imaging = Windows.Graphics.Imaging;
@@ -82,12 +83,28 @@ namespace QuickTranslate
         {
             image = ToGrayscale(image, 4096);
             byte[] pixels = CopyPixels(image);
+            var result = ReadBundledPixels(image, pixels, source);
+            if (result.Confidence >= 65 || image.PixelHeight > 160 || image.PixelWidth > 1024 ||
+                image.PixelWidth < 2 * image.PixelHeight) return result.Text;
+
+            var band = FindDarkBand(pixels, image.PixelWidth, image.PixelHeight);
+            if (band.IsEmpty) return result.Text;
+            var enlarged = ToGrayscale(new CroppedBitmap(image, band), 4096, 2.0);
+            var inverted = CopyPixels(enlarged);
+            for (int i = 0; i < inverted.Length; i++) inverted[i] = (byte)(255 - inverted[i]);
+            var retry = ReadBundledPixels(enlarged, inverted, source);
+            return retry.Confidence >= 65 && retry.Confidence > result.Confidence && retry.Text.Any(char.IsLetterOrDigit)
+                ? retry.Text : result.Text;
+        }
+
+        private static TesseractRecognition.Result ReadBundledPixels(BitmapSource image, byte[] pixels, Language source)
+        {
             int width = image.PixelWidth;
             int height = image.PixelHeight;
 
             if (source == Language.English)
             {
-                return TesseractRecognition.Read(TesseractRecognition.English, pixels, width, height).Text;
+                return TesseractRecognition.Read(TesseractRecognition.English, pixels, width, height);
             }
 
             var model = source != null && source.Code == "zh-TW" ? TesseractRecognition.TraditionalChinese :
@@ -106,11 +123,58 @@ namespace QuickTranslate
             int hanCount = Han.Matches(chinese.Text).Count;
             int letterCount = chinese.Text.Count(char.IsLetter);
             bool likelyChinese = hanCount >= 2 && 2 * hanCount >= letterCount && chinese.Confidence >= 60;
-            if (source != null || likelyChinese) return EastAsianSpacing.Replace(chinese.Text, "");
+            if (source == null && !likelyChinese)
+            {
+                var english = TesseractRecognition.Read(TesseractRecognition.English, pixels, width, height);
+                if (english.Text.Length > 0 && (hanCount == 0 || chinese.Confidence < english.Confidence))
+                    return english;
+            }
+            return new TesseractRecognition.Result(EastAsianSpacing.Replace(chinese.Text, ""), chinese.Confidence);
+        }
 
-            var english = TesseractRecognition.Read(TesseractRecognition.English, pixels, width, height);
-            return english.Text.Length == 0 || (hanCount > 0 && chinese.Confidence >= english.Confidence)
-                ? EastAsianSpacing.Replace(chinese.Text, "") : english.Text;
+        private static Int32Rect FindDarkBand(byte[] pixels, int width, int height)
+        {
+            const byte dark = 100;
+            int left = 0;
+            int runWidth = Math.Max(48, width / 2) - 1;
+            int anchorRow = -1;
+            for (int y = 0; y < height; y++)
+            {
+                int runStart = 0;
+                int row = y * width;
+                for (int x = 0; x <= width; x++)
+                {
+                    if (x < width && pixels[row + x] <= dark) continue;
+                    if (x - runStart > runWidth)
+                    {
+                        left = runStart;
+                        runWidth = x - runStart;
+                        anchorRow = y;
+                    }
+                    runStart = x + 1;
+                }
+            }
+            if (anchorRow < 0) return Int32Rect.Empty;
+
+            // Follow the solid sides of the tooltip so the text inside can interrupt dark runs.
+            int inset = Math.Max(3, Math.Min(7, runWidth / 50));
+            int right = left + runWidth;
+            int leftProbe = left + inset;
+            int rightProbe = right - inset - 1;
+            int top = anchorRow;
+            int bottom = anchorRow + 1;
+            while (top > 0 && pixels[(top - 1) * width + leftProbe] <= dark &&
+                pixels[(top - 1) * width + rightProbe] <= dark) top--;
+            while (bottom < height && pixels[bottom * width + leftProbe] <= dark &&
+                pixels[bottom * width + rightProbe] <= dark) bottom++;
+            if (bottom - top < 14 || bottom - top > 72) return Int32Rect.Empty;
+
+            int verticalInset = Math.Max(2, (bottom - top) / 10);
+            if (left > 0) left += inset;
+            if (right < width) right -= inset;
+            if (top > 0) top += verticalInset;
+            if (bottom < height) bottom -= verticalInset;
+            return new Int32Rect(left, top, right - left, bottom - top);
         }
 
         private static BitmapSource ToGrayscale(BitmapSource image, int maxDimension, double preferredScale = 1.0)

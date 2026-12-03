@@ -16,7 +16,6 @@ namespace QuickTranslate
         private const string RegistryPath = @"Software\QuickTranslate";
         private readonly Dictionary<Channel, ChannelCredentials> credentials = new Dictionary<Channel, ChannelCredentials>();
 
-        public Channel Selected { get; private set; }
 
         public ChannelSettings()
         {
@@ -25,9 +24,7 @@ namespace QuickTranslate
                 using (var key = Registry.CurrentUser.OpenSubKey(RegistryPath))
                 {
                     if (key == null) return;
-                    Channel selected;
-                    if (Enum.TryParse(key.GetValue("Channel") as string, out selected) &&
-                        Enum.IsDefined(typeof(Channel), selected)) Selected = selected;
+
                     foreach (var service in TranslationService.All)
                     {
                         if (service.SecretLabel == null) continue;
@@ -61,14 +58,6 @@ namespace QuickTranslate
             return credentials.TryGetValue(service.Channel, out result) ? result : null;
         }
 
-        public void Select(Channel channel)
-        {
-            Selected = channel;
-            using (var key = Registry.CurrentUser.CreateSubKey(RegistryPath))
-            {
-                key.SetValue("Channel", channel.ToString(), RegistryValueKind.String);
-            }
-        }
 
         public void Save(TranslationService service, ChannelCredentials entry)
         {
@@ -114,8 +103,10 @@ namespace QuickTranslate
             SizeToContent = SizeToContent.Height;
             FontFamily = owner.FontFamily;
             FontSize = 14;
-            Background = Brushes.White;
+            Background = owner.Background;
             Foreground = owner.Foreground;
+            var theme = owner.Owner ?? owner;
+            var formFieldStyle = (Style)theme.FindResource("FormField");
 
             var layout = new StackPanel { Margin = new Thickness(22, 18, 22, 20) };
             Content = layout;
@@ -126,23 +117,24 @@ namespace QuickTranslate
                     ? "只填 API Key 即可使用单密钥接口。使用 V2 接口时，请填写同一应用的 AppID 和 API Key。"
                     : "填写" + service.Name + "官方申请的凭据。凭据仅保存在当前 Windows 用户下。",
                 TextWrapping = TextWrapping.Wrap,
-                Foreground = Brushes.DimGray
+                Foreground = (Brush)theme.FindResource("Muted")
             });
 
             var saved = settings.Get(service);
-            var id = new TextBox { Height = 32, VerticalContentAlignment = VerticalAlignment.Center };
+            var id = new TextBox { Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Style = formFieldStyle };
             if (service.IdLabel != null)
             {
                 AddField(layout, service.IdLabel, id);
                 if (saved != null) id.Text = saved.Id;
             }
-            var secret = new PasswordBox { Height = 32, VerticalContentAlignment = VerticalAlignment.Center };
+            var secret = new PasswordBox { Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Style = formFieldStyle };
             AddField(layout, service.SecretLabel, secret);
             if (saved != null) secret.Password = saved.Secret;
 
             var feedback = new TextBlock
             {
-                Foreground = Brushes.Firebrick, Margin = new Thickness(0, 9, 0, 0), TextWrapping = TextWrapping.Wrap
+                Foreground = (Brush)theme.FindResource("Error"),
+                Margin = new Thickness(0, 9, 0, 0), TextWrapping = TextWrapping.Wrap
             };
             layout.Children.Add(feedback);
             var actions = new StackPanel
@@ -151,8 +143,15 @@ namespace QuickTranslate
                 Margin = new Thickness(0, 13, 0, 0)
             };
             layout.Children.Add(actions);
-            var cancel = new Button { Content = "取消", Width = 68, Height = 33, IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
-            var save = new Button { Content = "保存", Width = 68, Height = 33, IsDefault = true };
+            var cancel = new Button
+            {
+                Content = "取消", Style = (Style)theme.FindResource("Action"), Width = 68, Height = 33,
+                IsCancel = true, Margin = new Thickness(0, 0, 8, 0)
+            };
+            var save = new Button
+            {
+                Content = "保存", Style = (Style)theme.FindResource("Primary"), Width = 68, Height = 33, IsDefault = true
+            };
             actions.Children.Add(cancel);
             actions.Children.Add(save);
 
