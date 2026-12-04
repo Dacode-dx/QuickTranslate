@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -23,7 +24,8 @@ namespace QuickTranslate
         public bool CredentialsChanged { get; private set; }
         public bool ActiveCredentialsChanged { get; private set; }
 
-        public SettingsWindow(Window owner, UserSettings settings, ChannelSettings channelSettings, bool shortcutsAvailable)
+        public SettingsWindow(Window owner, UserSettings settings, ChannelSettings channelSettings, bool shortcutsAvailable,
+            Action<Window, ReleaseUpdate> offerUpdate, Action cancelStartupUpdate)
         {
             Owner = owner;
             Title = "轻译设置";
@@ -82,6 +84,48 @@ namespace QuickTranslate
             {
                 Text = "登录 Windows 后自动进入系统托盘。", Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
             });
+            var updateRow = new DockPanel();
+            layout.Children.Add(updateRow);
+            var checkNow = AddButton(updateRow, owner, "检查更新", "Action", Dock.Right);
+            checkNow.Height = 30;
+            var checkOnStartup = new CheckBox
+            {
+                Content = "启动时检查更新", IsChecked = settings.CheckUpdatesOnStartup,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            updateRow.Children.Add(checkOnStartup);
+            string version = "当前版本 " + ReleaseUpdate.CurrentVersion;
+            var updateStatus = new TextBlock
+            {
+                Text = version, Foreground = muted, Margin = new Thickness(20, 4, 0, 11), TextWrapping = TextWrapping.Wrap
+            };
+            AutomationProperties.SetLiveSetting(updateStatus, AutomationLiveSetting.Polite);
+            layout.Children.Add(updateStatus);
+            var updateLifetime = new CancellationTokenSource();
+            Closed += (sender, args) => { updateLifetime.Cancel(); updateLifetime.Dispose(); };
+            checkNow.Click += async (sender, args) =>
+            {
+                var token = updateLifetime.Token;
+                cancelStartupUpdate();
+                checkNow.IsEnabled = false;
+                updateStatus.Foreground = muted;
+                updateStatus.Text = "正在检查更新…";
+                try
+                {
+                    var release = await ReleaseUpdate.CheckAsync(token);
+                    if (token.IsCancellationRequested) return;
+                    updateStatus.Text = release == null ? version + "，没有可用更新" : "发现新版本 " + release.Version;
+                    if (release != null) offerUpdate(this, release);
+                }
+                catch (Exception error)
+                {
+                    if (!UpdateWindow.IsUpdateError(error)) throw;
+                    if (token.IsCancellationRequested) return;
+                    updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                    updateStatus.Text = "检查更新失败，请稍后重试或检查 GitHub 连接。";
+                }
+                finally { if (!token.IsCancellationRequested) checkNow.IsEnabled = true; }
+            };
             hideOnDeactivate = new CheckBox
             {
                 Content = "失去焦点时自动隐藏主窗口",
@@ -166,7 +210,7 @@ namespace QuickTranslate
                 }
                 try
                 {
-                    settings.Save(clipboard, capture, startup.IsChecked == true,
+                    settings.Save(clipboard, capture, startup.IsChecked == true, checkOnStartup.IsChecked == true,
                         hideOnDeactivate.IsChecked == true, animateOnDeactivate.IsChecked == true,
                         hideOnEscape.IsChecked == true, skipBlankLines.IsChecked == true,
                         ((TranslationService)channelChoice.SelectedItem).Channel);

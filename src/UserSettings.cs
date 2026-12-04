@@ -9,6 +9,7 @@ namespace QuickTranslate
         public const string TrayArgument = "--tray";
         private const string SettingsKey = @"Software\QuickTranslate";
         private const string ShortcutsValue = "Shortcuts";
+        private const string CheckUpdatesOnStartupValue = "CheckUpdatesOnStartup";
         private const string HideOnDeactivateValue = "HideOnDeactivate";
         private const string AnimateOnDeactivateValue = "AnimateOnDeactivate";
         private const string HideOnEscapeValue = "HideOnEscape";
@@ -19,6 +20,7 @@ namespace QuickTranslate
 
         public Shortcut Clipboard { get; private set; }
         public Shortcut Capture { get; private set; }
+        public bool CheckUpdatesOnStartup { get; private set; }
         public bool HideOnDeactivate { get; private set; }
         public bool AnimateOnDeactivate { get; private set; }
         public bool HideOnEscape { get; private set; }
@@ -36,6 +38,7 @@ namespace QuickTranslate
                 using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))
                 {
                     if (settings == null) return;
+                    CheckUpdatesOnStartup = object.Equals(settings.GetValue(CheckUpdatesOnStartupValue), 1);
                     HideOnDeactivate = object.Equals(settings.GetValue(HideOnDeactivateValue), 1);
                     AnimateOnDeactivate = object.Equals(settings.GetValue(AnimateOnDeactivateValue), 1);
                     HideOnEscape = object.Equals(settings.GetValue(HideOnEscapeValue), 1);
@@ -69,12 +72,13 @@ namespace QuickTranslate
             }
         }
 
-        public void Save(Shortcut clipboard, Shortcut capture, bool startup,
+        public void Save(Shortcut clipboard, Shortcut capture, bool startup, bool checkUpdatesOnStartup,
             bool hideOnDeactivate, bool animateOnDeactivate, bool hideOnEscape, bool skipBlankLines, Channel channel)
         {
             using (var settings = Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
                 var previous = settings.GetValue(ShortcutsValue) as byte[];
+                var previousCheckUpdatesOnStartup = settings.GetValue(CheckUpdatesOnStartupValue) as int?;
                 var previousHideOnDeactivate = settings.GetValue(HideOnDeactivateValue) as int?;
                 var previousAnimateOnDeactivate = settings.GetValue(AnimateOnDeactivateValue) as int?;
                 var previousHideOnEscape = settings.GetValue(HideOnEscapeValue) as int?;
@@ -87,6 +91,7 @@ namespace QuickTranslate
                         (byte)clipboard.Key, (byte)clipboard.Modifiers,
                         (byte)capture.Key, (byte)capture.Modifiers
                     }, RegistryValueKind.Binary);
+                    settings.SetValue(CheckUpdatesOnStartupValue, checkUpdatesOnStartup ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(HideOnDeactivateValue, hideOnDeactivate ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(AnimateOnDeactivateValue, animateOnDeactivate ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(HideOnEscapeValue, hideOnEscape ? 1 : 0, RegistryValueKind.DWord);
@@ -110,6 +115,7 @@ namespace QuickTranslate
                 {
                     if (previous == null) settings.DeleteValue(ShortcutsValue, false);
                     else settings.SetValue(ShortcutsValue, previous, RegistryValueKind.Binary);
+                    RestoreFlag(settings, CheckUpdatesOnStartupValue, previousCheckUpdatesOnStartup);
                     RestoreFlag(settings, HideOnDeactivateValue, previousHideOnDeactivate);
                     RestoreFlag(settings, AnimateOnDeactivateValue, previousAnimateOnDeactivate);
                     RestoreFlag(settings, HideOnEscapeValue, previousHideOnEscape);
@@ -121,6 +127,7 @@ namespace QuickTranslate
             }
             Clipboard = clipboard;
             Capture = capture;
+            CheckUpdatesOnStartup = checkUpdatesOnStartup;
             HideOnDeactivate = hideOnDeactivate;
             AnimateOnDeactivate = animateOnDeactivate;
             HideOnEscape = hideOnEscape;

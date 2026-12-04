@@ -22,8 +22,8 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("轻译")]
 [assembly: AssemblyDescription("Windows 桌面文字与图片翻译")]
-[assembly: AssemblyVersion("1.6.16.0")]
-[assembly: AssemblyFileVersion("1.6.16.0")]
+[assembly: AssemblyVersion("1.6.19.0")]
+[assembly: AssemblyFileVersion("1.6.19.0")]
 
 namespace QuickTranslate
 {
@@ -41,6 +41,8 @@ namespace QuickTranslate
         private readonly ObservableCollection<Language> languages = new ObservableCollection<Language>(Language.All);
         private GlobalShortcuts shortcuts;
         private CancellationTokenSource currentWork;
+        private CancellationTokenSource startupUpdateCheck;
+        private ReleaseUpdate pendingStartupUpdate;
         private BitmapSource recognitionImage;
         private bool settingInput;
         private bool switching;
@@ -62,10 +64,16 @@ namespace QuickTranslate
         {
             try
             {
+                if (args.FirstOrDefault() == UpdateInstaller.ApplyArgument)
+                {
+                    UpdateInstaller.Apply(args);
+                    return;
+                }
+                if (!UpdateInstaller.WaitForInstallation(args)) return;
                 bool startInTray = args.Contains(UserSettings.TrayArgument);
                 bool firstInstance;
                 using (var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\QuickTranslate.ShowWindow"))
-                using (var instance = new Mutex(true, @"Local\QuickTranslate", out firstInstance))
+                using (var instance = new Mutex(true, UpdateInstaller.InstanceMutex, out firstInstance))
                 {
                     if (!firstInstance)
                     {
@@ -79,6 +87,19 @@ namespace QuickTranslate
                     {
                         var app = new App((Window)XamlReader.Load(xaml));
                         application.MainWindow = app.window;
+                        application.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async () =>
+                        {
+                            if (app.closed) return;
+                            if (UpdateInstaller.Complete(args))
+                            {
+                                if (UpdateInstaller.Failed(args))
+                                    MessageBox.Show("更新失败，已恢复原版本。", "轻译更新", MessageBoxButton.OK, MessageBoxImage.Warning);
+                            }
+                            else if (app.settings.CheckUpdatesOnStartup)
+                            {
+                                await app.CheckForUpdatesAtStartupAsync();
+                            }
+                        }));
                         var visibilityWait = ThreadPool.RegisterWaitForSingleObject(showWindow, (state, timedOut) =>
                         {
                             application.Dispatcher.BeginInvoke(new Action(() =>
@@ -250,6 +271,7 @@ namespace QuickTranslate
             {
                 closed = true;
                 CancelWork();
+                CancelStartupUpdate();
                 shortcuts.Dispose();
             };
         }
@@ -261,7 +283,7 @@ namespace QuickTranslate
             shortcuts.Paused = true;
             try
             {
-                dialog = new SettingsWindow(window, settings, channelSettings, shortcuts.IsInstalled);
+                dialog = new SettingsWindow(window, settings, channelSettings, shortcuts.IsInstalled, OfferUpdate, CancelStartupUpdate);
                 if (ShowModal(() => dialog.ShowDialog()) == true)
                 {
                     shortcuts.Clipboard = settings.Clipboard;
@@ -286,6 +308,51 @@ namespace QuickTranslate
             {
                 await TranslateAsync();
             }
+        }
+
+        private async Task CheckForUpdatesAtStartupAsync()
+        {
+            using (var check = new CancellationTokenSource())
+            {
+                startupUpdateCheck = check;
+                try
+                {
+                    var release = await ReleaseUpdate.CheckAsync(check.Token);
+                    if (!check.IsCancellationRequested) pendingStartupUpdate = release;
+                }
+                catch (Exception error)
+                {
+                    if (!UpdateWindow.IsUpdateError(error)) throw;
+                }
+                finally { startupUpdateCheck = null; }
+            }
+            TryShowStartupUpdate();
+        }
+
+        private void CancelStartupUpdate()
+        {
+            pendingStartupUpdate = null;
+            if (startupUpdateCheck != null) startupUpdateCheck.Cancel();
+        }
+
+        private void TryShowStartupUpdate()
+        {
+            if (pendingStartupUpdate == null || closed || capturing || modalDepth != 0) return;
+            var release = pendingStartupUpdate;
+            pendingStartupUpdate = null;
+            OfferUpdate(window.IsVisible && window.WindowState != WindowState.Minimized ? window : null, release);
+        }
+
+        private void OfferUpdate(Window owner, ReleaseUpdate release)
+        {
+            bool wasPaused = shortcuts.Paused;
+            shortcuts.Paused = true;
+            try
+            {
+                var update = new UpdateWindow(owner, window, release, !window.IsVisible);
+                if (ShowModal(update.ShowDialog) == true) Application.Current.Shutdown();
+            }
+            finally { shortcuts.Paused = wasPaused; }
         }
 
         [DllImport("user32.dll", ExactSpelling = true)]
@@ -348,6 +415,7 @@ namespace QuickTranslate
                 modalDepth--;
                 if (window.IsActive) UpdateAnimationLayer();
                 HideIfInactive();
+                TryShowStartupUpdate();
             }
         }
 
@@ -467,6 +535,7 @@ namespace QuickTranslate
             {
                 capturing = false;
                 if (!closed && wasVisible && !window.IsVisible) Reveal();
+                TryShowStartupUpdate();
             }
             if (crop == null || closed) return;
             Reveal();

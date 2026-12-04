@@ -14,6 +14,7 @@ New-Item -Path $output -ItemType Directory -Force | Out-Null
 
 $references = @(
     'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Net.Http.dll',
+    'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll',
     'System.Web.Extensions.dll', 'System.Xaml.dll', 'System.Windows.Forms.dll', 'System.Runtime.dll', 'System.Security.dll',
     'WPF\WindowsBase.dll', 'WPF\PresentationCore.dll', 'WPF\PresentationFramework.dll'
 )
