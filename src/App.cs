@@ -22,8 +22,8 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("轻译")]
 [assembly: AssemblyDescription("Windows 桌面文字与图片翻译")]
-[assembly: AssemblyVersion("1.6.15.0")]
-[assembly: AssemblyFileVersion("1.6.15.0")]
+[assembly: AssemblyVersion("1.6.16.0")]
+[assembly: AssemblyFileVersion("1.6.16.0")]
 
 namespace QuickTranslate
 {

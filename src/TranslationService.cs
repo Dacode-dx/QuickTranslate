@@ -11,7 +11,7 @@ using System.Web.Script.Serialization;
 
 namespace QuickTranslate
 {
-    internal enum Channel { MyMemory, Baidu, NiuTrans, Aliyun }
+    internal enum Channel { MyMemory, Baidu, NiuTrans }
 
     internal sealed class ChannelCredentials
     {
@@ -31,8 +31,7 @@ namespace QuickTranslate
         {
             new TranslationService(Channel.MyMemory, "MyMemory", "https://api.mymemory.translated.net/get", 500, null, null),
             new TranslationService(Channel.Baidu, "百度翻译", "https://api.fanyi.baidu.com/api/trans/vip/translate", 5000, "APP ID", "密钥"),
-            new TranslationService(Channel.NiuTrans, "小牛翻译", "https://api.niutrans.com/v2/text/translate", 5000, "AppID（可选）", "API Key"),
-            new TranslationService(Channel.Aliyun, "阿里云翻译", "https://mt.cn-hangzhou.aliyuncs.com/", 5000, "AccessKey ID", "AccessKey Secret")
+            new TranslationService(Channel.NiuTrans, "小牛翻译", "https://api.niutrans.com/v2/text/translate", 5000, "AppID（可选）", "API Key")
         };
 
         public readonly Channel Channel;
@@ -68,8 +67,6 @@ namespace QuickTranslate
                     return CreateBaiduRequest(text, source, target, credentials);
                 case Channel.NiuTrans:
                     return CreateNiuTransRequest(text, source, target, credentials);
-                case Channel.Aliyun:
-                    return CreateAliyunRequest(text, source, target, credentials);
                 default:
                     throw new InvalidOperationException("所选翻译渠道不可用。");
             }
@@ -136,51 +133,6 @@ namespace QuickTranslate
             };
         }
 
-        private HttpRequestMessage CreateAliyunRequest(string text, string source, string target, ChannelCredentials credentials)
-        {
-            var body = new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                { "FormatType", "text" },
-                { "Scene", "general" },
-                { "SourceLanguage", AliyunLanguageCode(source) },
-                { "SourceText", text },
-                { "TargetLanguage", AliyunLanguageCode(target) }
-            });
-            var request = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = body };
-            request.Headers.Accept.ParseAdd("application/json");
-            var headers = new SortedDictionary<string, string>(StringComparer.Ordinal)
-            {
-                { "content-type", body.Headers.ContentType.ToString() },
-                { "host", Endpoint.Host },
-                { "x-acs-action", "TranslateGeneral" },
-                { "x-acs-date", DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) },
-                { "x-acs-signature-nonce", Guid.NewGuid().ToString("N") },
-                { "x-acs-version", "2018-10-12" }
-            };
-            const string algorithm = "ACS3-HMAC-SHA256";
-            string signature;
-            string signedHeaders;
-            using (var sha256 = SHA256.Create())
-            using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(credentials.Secret)))
-            {
-                // FormUrlEncodedContent buffers the exact bytes that will be sent.
-                string bodyHash = Hex(sha256.ComputeHash(body.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
-                headers.Add("x-acs-content-sha256", bodyHash);
-                signedHeaders = string.Join(";", headers.Keys);
-                string canonicalHeaders = string.Concat(headers.Select(header => header.Key + ":" + header.Value + "\n"));
-                string canonicalRequest = "POST\n/\n\n" + canonicalHeaders + "\n" + signedHeaders + "\n" + bodyHash;
-                signature = Hash(hmac, algorithm + "\n" + Hash(sha256, canonicalRequest));
-            }
-            request.Headers.Host = Endpoint.Host;
-            foreach (var header in headers.Where(header => header.Key.StartsWith("x-acs-", StringComparison.Ordinal)))
-            {
-                request.Headers.Add(header.Key, header.Value);
-            }
-            request.Headers.TryAddWithoutValidation("Authorization", algorithm + " Credential=" + credentials.Id +
-                ",SignedHeaders=" + signedHeaders + ",Signature=" + signature);
-            return request;
-        }
-
         public string ReadResult(string json, HttpStatusCode status)
         {
             var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
@@ -201,13 +153,6 @@ namespace QuickTranslate
                 translation = StringValue(data, "tgtText");
                 if (string.IsNullOrEmpty(translation)) translation = StringValue(data, "tgt_text");
             }
-            else if (Channel == Channel.Aliyun)
-            {
-                data = Value(data, "TranslateGeneralResponse") as Dictionary<string, object> ?? data;
-                string code = StringValue(data, "Code");
-                if (!string.IsNullOrEmpty(code) && code != "200") throw TranslateError(code);
-                translation = StringValue(Value(data, "Data") as Dictionary<string, object>, "Translated");
-            }
             else
             {
                 if (true.Equals(Value(data, "quotaFinished"))) throw TranslateError("429");
@@ -226,8 +171,7 @@ namespace QuickTranslate
             code = code ?? "";
             string message;
             if (code == "429" || (Channel == Channel.Baidu && (code == "54003" || code == "54004")) ||
-                (Channel == Channel.NiuTrans && code == "10001") ||
-                (Channel == Channel.Aliyun && code.StartsWith("Throttling", StringComparison.Ordinal)))
+                (Channel == Channel.NiuTrans && code == "10001"))
             {
                 message = "的请求频率或额度已达上限。";
             }
@@ -239,15 +183,8 @@ namespace QuickTranslate
             {
                 message = "鉴权失败，请核对 AppID 和 API Key。使用单密钥接口时请留空 AppID。";
             }
-            else if (Channel == Channel.Aliyun && (code == "10010" || code == "10013"))
-            {
-                message = "的机器翻译服务尚未开通或账户欠费。";
-            }
             else if (code == "401" || code == "403" ||
-                (Channel == Channel.Baidu && (code == "52003" || code == "54001" || code == "58000")) ||
-                (Channel == Channel.Aliyun && (code.StartsWith("InvalidAccessKey", StringComparison.Ordinal) ||
-                    code.StartsWith("Signature", StringComparison.Ordinal) || code.StartsWith("Forbidden", StringComparison.Ordinal) ||
-                    code == "10009")))
+                (Channel == Channel.Baidu && (code == "52003" || code == "54001" || code == "58000")))
             {
                 message = "鉴权失败，请检查渠道设置和服务权限。";
             }
@@ -276,11 +213,6 @@ namespace QuickTranslate
             return primary;
         }
 
-        private static string AliyunLanguageCode(string code)
-        {
-            return code == "zh-TW" ? "zh-tw" : code.Split('-')[0];
-        }
-
         private static readonly Dictionary<string, string> BaiduCodes = new Dictionary<string, string>
         {
             { "ar", "ara" }, { "bg", "bul" }, { "da", "dan" }, { "et", "est" }, { "fi", "fin" },
@@ -291,12 +223,8 @@ namespace QuickTranslate
 
         private static string Hash(HashAlgorithm algorithm, string input)
         {
-            return Hex(algorithm.ComputeHash(Encoding.UTF8.GetBytes(input)));
-        }
-
-        private static string Hex(byte[] bytes)
-        {
-            return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            return BitConverter.ToString(algorithm.ComputeHash(Encoding.UTF8.GetBytes(input)))
+                .Replace("-", "").ToLowerInvariant();
         }
 
         private static object Value(Dictionary<string, object> data, string key)

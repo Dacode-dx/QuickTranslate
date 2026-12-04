@@ -30,6 +30,7 @@ namespace QuickTranslate
             Clipboard = Shortcut.DefaultClipboard;
             Capture = Shortcut.DefaultCapture;
             SkipBlankLines = true;
+            SelectedChannel = Channel.MyMemory;
             try
             {
                 using (var settings = Registry.CurrentUser.OpenSubKey(SettingsKey))

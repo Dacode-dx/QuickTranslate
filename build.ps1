@@ -35,4 +35,5 @@ $arguments += (Get-ChildItem -LiteralPath $source -Filter '*.cs').FullName
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "Build failed (exit code $LASTEXITCODE)." }
 Copy-Item -LiteralPath (Join-Path $source 'QuickTranslate.ico') -Destination ([IO.Path]::ChangeExtension($executable, '.ico')) -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $output -Force
 Write-Output $executable
