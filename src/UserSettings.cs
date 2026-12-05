@@ -14,6 +14,7 @@ namespace QuickTranslate
         private const string AnimateOnDeactivateValue = "AnimateOnDeactivate";
         private const string HideOnEscapeValue = "HideOnEscape";
         private const string SkipBlankLinesValue = "SkipBlankLines";
+        private const string ChineseEnglishOnlyValue = "ChineseEnglishOnly";
         private const string ChannelValue = "Channel";
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValue = "QuickTranslate";
@@ -25,6 +26,7 @@ namespace QuickTranslate
         public bool AnimateOnDeactivate { get; private set; }
         public bool HideOnEscape { get; private set; }
         public bool SkipBlankLines { get; private set; }
+        public bool ChineseEnglishOnly { get; private set; }
         public Channel SelectedChannel { get; private set; }
 
         public UserSettings()
@@ -43,6 +45,7 @@ namespace QuickTranslate
                     AnimateOnDeactivate = object.Equals(settings.GetValue(AnimateOnDeactivateValue), 1);
                     HideOnEscape = object.Equals(settings.GetValue(HideOnEscapeValue), 1);
                     SkipBlankLines = !object.Equals(settings.GetValue(SkipBlankLinesValue), 0);
+                    ChineseEnglishOnly = object.Equals(settings.GetValue(ChineseEnglishOnlyValue), 1);
                     Channel channel;
                     if (Enum.TryParse(settings.GetValue(ChannelValue) as string, out channel) &&
                         Enum.IsDefined(typeof(Channel), channel))
@@ -73,7 +76,8 @@ namespace QuickTranslate
         }
 
         public void Save(Shortcut clipboard, Shortcut capture, bool startup, bool checkUpdatesOnStartup,
-            bool hideOnDeactivate, bool animateOnDeactivate, bool hideOnEscape, bool skipBlankLines, Channel channel)
+            bool hideOnDeactivate, bool animateOnDeactivate, bool hideOnEscape, bool skipBlankLines,
+            bool chineseEnglishOnly, Channel channel)
         {
             using (var settings = Registry.CurrentUser.CreateSubKey(SettingsKey))
             {
@@ -83,6 +87,7 @@ namespace QuickTranslate
                 var previousAnimateOnDeactivate = settings.GetValue(AnimateOnDeactivateValue) as int?;
                 var previousHideOnEscape = settings.GetValue(HideOnEscapeValue) as int?;
                 var previousSkipBlankLines = settings.GetValue(SkipBlankLinesValue) as int?;
+                var previousChineseEnglishOnly = settings.GetValue(ChineseEnglishOnlyValue) as int?;
                 var previousChannel = settings.GetValue(ChannelValue) as string;
                 try
                 {
@@ -96,6 +101,7 @@ namespace QuickTranslate
                     settings.SetValue(AnimateOnDeactivateValue, animateOnDeactivate ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(HideOnEscapeValue, hideOnEscape ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(SkipBlankLinesValue, skipBlankLines ? 1 : 0, RegistryValueKind.DWord);
+                    settings.SetValue(ChineseEnglishOnlyValue, chineseEnglishOnly ? 1 : 0, RegistryValueKind.DWord);
                     settings.SetValue(ChannelValue, channel.ToString(), RegistryValueKind.String);
                     using (var run = startup ? Registry.CurrentUser.CreateSubKey(RunKey) :
                         Registry.CurrentUser.OpenSubKey(RunKey, true))
@@ -120,6 +126,7 @@ namespace QuickTranslate
                     RestoreFlag(settings, AnimateOnDeactivateValue, previousAnimateOnDeactivate);
                     RestoreFlag(settings, HideOnEscapeValue, previousHideOnEscape);
                     RestoreFlag(settings, SkipBlankLinesValue, previousSkipBlankLines);
+                    RestoreFlag(settings, ChineseEnglishOnlyValue, previousChineseEnglishOnly);
                     if (previousChannel == null) settings.DeleteValue(ChannelValue, false);
                     else settings.SetValue(ChannelValue, previousChannel, RegistryValueKind.String);
                     throw;
@@ -132,6 +139,7 @@ namespace QuickTranslate
             AnimateOnDeactivate = animateOnDeactivate;
             HideOnEscape = hideOnEscape;
             SkipBlankLines = skipBlankLines;
+            ChineseEnglishOnly = chineseEnglishOnly;
             SelectedChannel = channel;
         }
 

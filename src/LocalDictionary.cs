@@ -10,6 +10,7 @@ namespace QuickTranslate
     internal static class LocalDictionary
     {
         private static readonly Regex EnglishPhrase = new Regex(@"^[A-Za-z]+(?:[ '\-][A-Za-z]+)*$");
+        private static readonly string[] EnglishAlternatives = { "; " };
         private static readonly Regex Spaces = new Regex(@"[ \t]+");
         private static readonly Lazy<Index> Entries = new Lazy<Index>(Load);
 
@@ -81,11 +82,14 @@ namespace QuickTranslate
                             Add(index.Chinese, simplified, definition, 7);
                             if (traditional != simplified) Add(index.Chinese, traditional, definition, 7);
 
-                            string reverse = definition.Replace('’', '\'');
-                            if (reverse.StartsWith("to ", StringComparison.Ordinal)) reverse = reverse.Substring(3);
-                            if (reverse.Length > 40 || !EnglishPhrase.IsMatch(reverse)) continue;
-                            Add(index.EnglishToSimplified, reverse, simplified, 5);
-                            Add(index.EnglishToTraditional, reverse, traditional, 5);
+                            foreach (string meaning in definition.Split(EnglishAlternatives, StringSplitOptions.None))
+                            {
+                                string reverse = meaning.Trim().Replace('’', '\'');
+                                if (reverse.StartsWith("to ", StringComparison.Ordinal)) reverse = reverse.Substring(3);
+                                if (reverse.Length > 40 || !EnglishPhrase.IsMatch(reverse)) continue;
+                                Add(index.EnglishToSimplified, reverse, simplified, 5);
+                                Add(index.EnglishToTraditional, reverse, traditional, 5);
+                            }
                         }
                     }
                 }

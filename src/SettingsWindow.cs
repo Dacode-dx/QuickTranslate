@@ -169,6 +169,13 @@ namespace QuickTranslate
                 Text = "合并空行两侧的文字请求，译文保留原有空行。",
                 Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
             });
+            var chineseEnglishOnly = new CheckBox
+            {
+                Content = "仅中英翻译与识字",
+                IsChecked = settings.ChineseEnglishOnly,
+                Margin = new Thickness(0, 0, 11, 11)
+            };
+            layout.Children.Add(chineseEnglishOnly);
             layout.Children.Add(new TextBlock
             {
                 Text = "快捷键", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 2, 0, 8)
@@ -213,6 +220,7 @@ namespace QuickTranslate
                     settings.Save(clipboard, capture, startup.IsChecked == true, checkOnStartup.IsChecked == true,
                         hideOnDeactivate.IsChecked == true, animateOnDeactivate.IsChecked == true,
                         hideOnEscape.IsChecked == true, skipBlankLines.IsChecked == true,
+                        chineseEnglishOnly.IsChecked == true,
                         ((TranslationService)channelChoice.SelectedItem).Channel);
                     DialogResult = true;
                 }

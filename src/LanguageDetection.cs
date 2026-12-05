@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using LanguageDetector = global::LanguageDetection.LanguageDetector;
 
@@ -8,9 +9,19 @@ namespace QuickTranslate
     internal static class LanguageDetection
     {
         private static readonly Regex Letters = new Regex(@"\p{L}");
+        private static readonly Regex NonLetterEdges = new Regex(@"^[^\p{L}]+|[^\p{L}]+$");
         private static readonly Regex Han = new Regex(@"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]");
         private static readonly Regex Kana = new Regex(@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
         private static readonly Regex Hangul = new Regex(@"[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]");
+        // Supplementary CJK ideographs are represented by surrogate pairs in .NET Framework.
+        private const string SupplementaryHan =
+            @"[\uD840-\uD87A][\uDC00-\uDFFF]|\uD87B[\uDC00-\uDE5F]|\uD87E[\uDC00-\uDE1F]|" +
+            @"[\uD880-\uD88C][\uDC00-\uDFFF]|\uD88D[\uDC00-\uDC79]";
+        private const string LatinLetters =
+            @"[\u0041-\u007A\u00C0-\u024F\u1E00-\u1EFF\u2C60-\u2C7F" +
+            @"\uA720-\uA7FF\uAB30-\uAB6F\uFF21-\uFF3A\uFF41-\uFF5A-[^\p{L}]]+";
+        private static readonly Regex ChineseEnglishLetters = new Regex(
+            @"(?<han>" + Han + "|" + SupplementaryHan + @")|(?<latin>" + LatinLetters + @")|\p{L}");
         private static readonly Lazy<LanguageDetector> Model = new Lazy<LanguageDetector>(() =>
         {
             var detector = new LanguageDetector { RandomSeed = 1 };
@@ -74,25 +85,57 @@ namespace QuickTranslate
         [DllImport("elscore.dll")]
         private static extern int MappingFreeServices(IntPtr services);
 
+        public static string DetectChineseEnglish(string text)
+        {
+            text = NormalizeSample(text);
+            if (string.IsNullOrEmpty(text)) return null;
+
+            int hanCount = 0;
+            int latinCount = 0;
+            int latinWordCount = 0;
+            int otherLetterCount = 0;
+            var chineseText = new StringBuilder();
+            foreach (Match match in ChineseEnglishLetters.Matches(text))
+            {
+                if (match.Groups["han"].Success)
+                {
+                    hanCount++;
+                    chineseText.Append(match.Value);
+                }
+                else if (match.Groups["latin"].Success)
+                {
+                    latinCount += match.Length;
+                    latinWordCount++;
+                }
+                else
+                {
+                    otherLetterCount++;
+                }
+            }
+
+            if (hanCount + latinCount == 0 || otherLetterCount > hanCount + latinCount) return null;
+            // Chinese with a short Latin name can have fewer letters than the name.
+            bool mixedChinese = hanCount >= 2 && latinWordCount <= 2 * hanCount;
+            if (hanCount == 0 || (4 * hanCount < latinCount && !mixedChinese)) return "en";
+
+            string chineseSample = chineseText.ToString();
+            string chineseVariant = ChineseVariantFromWindows(DetectWithWindows(chineseSample));
+            if (otherLetterCount > 0 && (Kana.IsMatch(text) || Hangul.IsMatch(text)))
+            {
+                string windowsTag = DetectWithWindows(text);
+                if ((windowsTag == "ja" || windowsTag == "ko") &&
+                    (chineseVariant == null || 2 * otherLetterCount >= hanCount))
+                {
+                    return latinCount > hanCount + otherLetterCount ? "en" : null;
+                }
+            }
+            return chineseVariant ?? (DetectWithModel(chineseSample) == "zh-tw" ? "zh-TW" : "zh-CN");
+        }
+
         public static string Detect(string text)
         {
-            const int sampleLength = 4096;
-            text = text.Trim();
-            if (text.Length > sampleLength)
-            {
-                int length = char.IsHighSurrogate(text[sampleLength - 1]) ? sampleLength - 1 : sampleLength;
-                text = text.Substring(0, length);
-            }
-
-            try
-            {
-                text = text.Normalize();
-            }
-            catch (ArgumentException)
-            {
-                return null;
-            }
-
+            text = NormalizeSample(text);
+            if (string.IsNullOrEmpty(text)) return null;
             int letterCount = Letters.Matches(text).Count;
             if (letterCount == 0) return null;
             int hanCount = Han.Matches(text).Count;
@@ -107,25 +150,21 @@ namespace QuickTranslate
             bool likelyChinese = windowsDetectsChinese || 2 * hanCount >= letterCount;
             if (likelyChinese)
             {
-                if (string.Equals(windowsTag, "zh-Hans", StringComparison.OrdinalIgnoreCase)) return "zh-CN";
-                if (string.Equals(windowsTag, "zh-Hant", StringComparison.OrdinalIgnoreCase)) return "zh-TW";
+                string chineseVariant = ChineseVariantFromWindows(windowsTag);
+                if (chineseVariant != null) return chineseVariant;
             }
             else
             {
                 if (windowsTag == "en" && text.Length <= 60) return "en";
                 if (hanCount == 0 && text.Length <= 40 &&
-                    LocalDictionary.Lookup(text, Language.English, Language.SimplifiedChinese) != null)
+                    LocalDictionary.Lookup(NonLetterEdges.Replace(text, ""), Language.English,
+                        Language.SimplifiedChinese) != null)
                 {
                     return "en";
                 }
             }
 
-            string modelTag;
-            var model = Model.Value;
-            lock (model)
-            {
-                modelTag = model.Detect(text);
-            }
+            string modelTag = DetectWithModel(text);
 
             if (likelyChinese)
             {
@@ -133,6 +172,43 @@ namespace QuickTranslate
                 return modelTag == "zh-tw" ? "zh-TW" : "zh-CN";
             }
             return string.IsNullOrEmpty(modelTag) ? windowsTag : modelTag;
+        }
+
+        private static string NormalizeSample(string text)
+        {
+            const int sampleLength = 4096;
+            if (text == null) return null;
+            text = text.Trim();
+            if (text.Length > sampleLength)
+            {
+                int length = char.IsHighSurrogate(text[sampleLength - 1]) ? sampleLength - 1 : sampleLength;
+                text = text.Substring(0, length);
+            }
+
+            try
+            {
+                return text.Normalize();
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+        }
+
+        private static string ChineseVariantFromWindows(string windowsTag)
+        {
+            if (string.Equals(windowsTag, "zh-Hans", StringComparison.OrdinalIgnoreCase)) return "zh-CN";
+            if (string.Equals(windowsTag, "zh-Hant", StringComparison.OrdinalIgnoreCase)) return "zh-TW";
+            return null;
+        }
+
+        private static string DetectWithModel(string text)
+        {
+            var model = Model.Value;
+            lock (model)
+            {
+                return model.Detect(text);
+            }
         }
 
         private static string DetectWithWindows(string text)

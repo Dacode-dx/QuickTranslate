@@ -88,13 +88,22 @@ namespace QuickTranslate
                 image.PixelWidth < 2 * image.PixelHeight) return result.Text;
 
             var band = FindDarkBand(pixels, image.PixelWidth, image.PixelHeight);
-            if (band.IsEmpty) return result.Text;
-            var enlarged = ToGrayscale(new CroppedBitmap(image, band), 4096, 2.0);
-            var inverted = CopyPixels(enlarged);
-            for (int i = 0; i < inverted.Length; i++) inverted[i] = (byte)(255 - inverted[i]);
-            var retry = ReadBundledPixels(enlarged, inverted, source);
-            return retry.Confidence >= 65 && retry.Confidence > result.Confidence && retry.Text.Any(char.IsLetterOrDigit)
-                ? retry.Text : result.Text;
+            if (!band.IsEmpty)
+            {
+                var enlarged = ToGrayscale(new CroppedBitmap(image, band), 4096, 2.0);
+                var inverted = CopyPixels(enlarged);
+                for (int i = 0; i < inverted.Length; i++) inverted[i] = (byte)(255 - inverted[i]);
+                var retry = ReadBundledPixels(enlarged, inverted, source);
+                if (retry.Confidence >= 65 && retry.Text.Any(char.IsLetterOrDigit)) return retry.Text;
+            }
+
+            // Light lettering on textured buttons can be lost among darker borders and shadows.
+            const byte lightTextThreshold = 220;
+            for (int i = 0; i < pixels.Length; i++) pixels[i] = pixels[i] >= lightTextThreshold ? (byte)0 : (byte)255;
+            var highContrast = BitmapSource.Create(image.PixelWidth, image.PixelHeight, image.DpiX, image.DpiY,
+                PixelFormats.Gray8, null, pixels, image.PixelWidth);
+            var lightText = ReadBundledPixels(highContrast, pixels, source);
+            return lightText.Confidence >= 75 && lightText.Text.Any(char.IsLetterOrDigit) ? lightText.Text : result.Text;
         }
 
         private static TesseractRecognition.Result ReadBundledPixels(BitmapSource image, byte[] pixels, Language source)

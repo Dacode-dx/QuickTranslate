@@ -22,13 +22,17 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("轻译")]
 [assembly: AssemblyDescription("Windows 桌面文字与图片翻译")]
-[assembly: AssemblyVersion("1.6.19.0")]
-[assembly: AssemblyFileVersion("1.6.19.0")]
+[assembly: AssemblyVersion("1.6.21.0")]
+[assembly: AssemblyFileVersion("1.6.21.0")]
 
 namespace QuickTranslate
 {
     internal sealed class App
     {
+        private static readonly Language[] ChineseLanguages = Language.All.Where(language => language.IsChinese).ToArray();
+        private static readonly Language[] EnglishLanguage = { Language.English };
+        private static readonly Language[] ChineseEnglishLanguages = EnglishLanguage.Concat(ChineseLanguages).ToArray();
+
         private readonly Window window;
         private readonly TextBox input;
         private readonly TextBox output;
@@ -174,9 +178,7 @@ namespace QuickTranslate
                 if (icon != null) icon.Dispose();
             };
 
-            from.ItemsSource = languages;
-            to.ItemsSource = languages;
-            SetLanguages(Language.English, Language.SimplifiedChinese);
+            ApplyLanguageMode();
             UpdateChannelStatus();
             Find<Button>("SettingsButton").Click += async (sender, args) => await EditSettingsAsync();
             WindowChrome.SetWindowChrome(window, new WindowChrome
@@ -210,15 +212,23 @@ namespace QuickTranslate
             input.TextChanged += (sender, args) =>
             {
                 Find<TextBlock>("CountText").Text = input.Text.Length + " 字符";
-                if (!settingInput) InvalidateTranslation();
+                if (settingInput) return;
+
+                recognitionImage = null;
+                bool replacedAllText = args.Changes.Sum(change => change.AddedLength) == input.Text.Length &&
+                    args.Changes.Any(change => change.RemovedLength > 0);
+                if (input.Text.Length == 0 || replacedAllText) ResetManualLanguages();
+                InvalidateTranslation();
             };
             output.TextChanged += (sender, args) => UpdateControls();
             from.SelectionChanged += async (sender, args) =>
             {
-                if (switching) return;
+                var source = (Language)from.SelectedItem;
+                if (switching || source == null) return;
                 manualSource = true;
+                if (settings.ChineseEnglishOnly) SetLanguages(source, (Language)to.SelectedItem);
                 if (recognitionImage == null) InvalidateTranslation();
-                else await RecognizeAsync(recognitionImage, (Language)from.SelectedItem);
+                else await RecognizeAsync(recognitionImage, source);
             };
             to.SelectionChanged += (sender, args) =>
             {
@@ -279,6 +289,7 @@ namespace QuickTranslate
         private async Task EditSettingsAsync()
         {
             Channel previousChannel = settings.SelectedChannel;
+            bool previousLanguageMode = settings.ChineseEnglishOnly;
             SettingsWindow dialog;
             shortcuts.Paused = true;
             try
@@ -303,6 +314,13 @@ namespace QuickTranslate
 
             if (dialog.CredentialsChanged) Translation.ClearCache();
             UpdateChannelStatus();
+            if (settings.ChineseEnglishOnly != previousLanguageMode)
+            {
+                ApplyLanguageMode();
+                if (recognitionImage != null) await RecognizeAsync(recognitionImage);
+                else InvalidateTranslation();
+                return;
+            }
             if ((settings.SelectedChannel != previousChannel || dialog.ActiveCredentialsChanged) &&
                 !recognizing && !detectingClipboard && !string.IsNullOrWhiteSpace(input.Text))
             {
@@ -453,12 +471,11 @@ namespace QuickTranslate
                 var detected = await DetectSourceAsync(clipboardText, work.Token);
                 if (detected == null)
                 {
-                    SetStatus("无法确定原文语言。请选择语言后翻译。");
+                    ReportUndetectedLanguage();
                     return;
                 }
 
-                manualSource = false;
-                manualTarget = false;
+                ResetManualLanguages();
                 SetDetectedLanguages(detected);
                 await TranslateAsync(false);
             }
@@ -590,11 +607,7 @@ namespace QuickTranslate
         {
             var work = BeginWork();
             recognizing = true;
-            if (source == null)
-            {
-                manualSource = false;
-                manualTarget = false;
-            }
+            if (source == null) ResetManualLanguages();
             SetRecognitionImage(image);
             SetInput("");
             output.Clear();
@@ -612,6 +625,12 @@ namespace QuickTranslate
                 if (source == null)
                 {
                     var detected = await DetectSourceAsync(text, work.Token);
+                    if (detected == null && settings.ChineseEnglishOnly)
+                    {
+                        SetInput(text);
+                        ReportUndetectedLanguage();
+                        return;
+                    }
                     SetDetectedLanguages(detected ?? Language.English);
                 }
                 else
@@ -641,9 +660,30 @@ namespace QuickTranslate
 
         private async Task<Language> DetectSourceAsync(string text, CancellationToken token)
         {
-            string code = await Task.Run(() => LanguageDetection.Detect(text), token);
+            bool chineseEnglishOnly = settings.ChineseEnglishOnly;
+            string code = await Task.Run(() => chineseEnglishOnly
+                ? LanguageDetection.DetectChineseEnglish(text) : LanguageDetection.Detect(text), token);
             token.ThrowIfCancellationRequested();
             return Language.FromDetectedCode(code);
+        }
+
+        private void ApplyLanguageMode()
+        {
+            ResetManualLanguages();
+            SetLanguages((Language)from.SelectedItem, (Language)to.SelectedItem);
+        }
+
+        private void ReportUndetectedLanguage()
+        {
+            SetStatus(settings.ChineseEnglishOnly
+                ? "仅中英模式下未识别到可翻译的中文或英文。"
+                : "无法确定原文语言。请选择语言后翻译。", true);
+        }
+
+        private void ResetManualLanguages()
+        {
+            manualSource = false;
+            manualTarget = false;
         }
 
         private void SetDetectedLanguages(Language detected)
@@ -671,10 +711,15 @@ namespace QuickTranslate
             output.Clear();
             try
             {
-                if (detectTextLanguage && !manualSource && recognitionImage == null)
+                if (detectTextLanguage && !manualSource && (recognitionImage == null || settings.ChineseEnglishOnly))
                 {
                     SetStatus("正在识别语言…");
                     var detected = await DetectSourceAsync(original, work.Token);
+                    if (detected == null && settings.ChineseEnglishOnly)
+                    {
+                        ReportUndetectedLanguage();
+                        return;
+                    }
                     if (detected != null) SetDetectedLanguages(detected);
                 }
 
@@ -738,6 +783,21 @@ namespace QuickTranslate
         private void SetLanguages(Language source, Language target)
         {
             switching = true;
+            if (settings.ChineseEnglishOnly)
+            {
+                if (source == null || !ChineseEnglishLanguages.Contains(source)) source = Language.English;
+                var targets = source.IsChinese ? EnglishLanguage : ChineseLanguages;
+                if (!targets.Contains(target)) target = targets[0];
+                from.ItemsSource = ChineseEnglishLanguages;
+                to.ItemsSource = targets;
+            }
+            else
+            {
+                from.ItemsSource = languages;
+                to.ItemsSource = languages;
+                if (source == null) source = Language.English;
+                if (target == null) target = Language.SimplifiedChinese;
+            }
             from.SelectedItem = source;
             to.SelectedItem = target;
             switching = false;
