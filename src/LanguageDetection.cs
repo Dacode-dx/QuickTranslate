@@ -9,7 +9,7 @@ namespace QuickTranslate
     internal static class LanguageDetection
     {
         private static readonly Regex Letters = new Regex(@"\p{L}");
-        private static readonly Regex NonLetterEdges = new Regex(@"^[^\p{L}]+|[^\p{L}]+$");
+        private static readonly Regex ShortAsciiWord = new Regex(@"\A[^\p{L}]*[A-Za-z]{1,6}[^\p{L}]*\z");
         private static readonly Regex Han = new Regex(@"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]");
         private static readonly Regex Kana = new Regex(@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
         private static readonly Regex Hangul = new Regex(@"[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]");
@@ -156,12 +156,8 @@ namespace QuickTranslate
             else
             {
                 if (windowsTag == "en" && text.Length <= 60) return "en";
-                if (hanCount == 0 && text.Length <= 40 &&
-                    LocalDictionary.Lookup(NonLetterEdges.Replace(text, ""), Language.English,
-                        Language.SimplifiedChinese) != null)
-                {
-                    return "en";
-                }
+                // The model can confidently misclassify short words where Windows has no result.
+                if (string.IsNullOrEmpty(windowsTag) && ShortAsciiWord.IsMatch(text)) return "en";
             }
 
             string modelTag = DetectWithModel(text);

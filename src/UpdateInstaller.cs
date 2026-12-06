@@ -69,9 +69,9 @@ namespace QuickTranslate
                 {
                     token.ThrowIfCancellationRequested();
                     string path = entry.FullName.Replace('/', '\\');
-                    if (path == "ocr\\" || path == "dictionary\\") continue;
+                    if (path == "ocr\\") continue;
                     var parts = path.Split('\\');
-                    if (parts.Length > 2 || (parts.Length == 2 && parts[0] != "ocr" && parts[0] != "dictionary") ||
+                    if (parts.Length > 2 || (parts.Length == 2 && parts[0] != "ocr") ||
                         parts.Any(part => !IsFileName(part)))
                         throw new InvalidDataException("更新包包含无效的文件路径。");
 

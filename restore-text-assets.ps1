@@ -35,25 +35,3 @@ Original Java library by Nakatani Shuyo
 '@
 $apache = Get-Content -Raw -LiteralPath (Join-Path $OutputDirectory 'ocr\LICENSE-Tesseract.txt')
 [IO.File]::WriteAllText($license, $copyright + [Environment]::NewLine + $apache)
-
-$directory = Join-Path $OutputDirectory 'dictionary'
-New-Item -Path $directory -ItemType Directory -Force | Out-Null
-$dictionary = Join-Path $directory 'cedict.txt.gz'
-if (-not (Test-Path -LiteralPath $dictionary)) {
-    $url = 'https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz'
-    $download = Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 30
-    $bytes = [byte[]]$download.Content
-    if ($bytes.Length -lt 1000000 -or $bytes[0] -ne 31 -or $bytes[1] -ne 139) {
-        throw 'Unexpected CC-CEDICT download.'
-    }
-    [IO.File]::WriteAllBytes($dictionary, $bytes)
-}
-
-$notice = @'
-CC-CEDICT, by the CC-CEDICT contributors, distributed by MDBG.
-https://www.mdbg.net/chinese/dictionary?page=cc-cedict
-Licensed under Creative Commons Attribution-ShareAlike 4.0 International.
-https://creativecommons.org/licenses/by-sa/4.0/
-The bundled gzip data is unmodified. The program builds an in-memory lookup index.
-'@
-[IO.File]::WriteAllText((Join-Path $directory 'LICENSE-CC-CEDICT.txt'), $notice)

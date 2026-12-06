@@ -1,7 +1,9 @@
 using System;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace QuickTranslate
 {
@@ -20,20 +22,10 @@ namespace QuickTranslate
         internal sealed class Model
         {
             public readonly string Language;
-            public readonly Lazy<byte[]> Data;
 
             public Model(string language)
             {
                 Language = language;
-                Data = new Lazy<byte[]>(() =>
-                {
-                    string path = Path.Combine(Directory, language + ".traineddata");
-                    if (!File.Exists(path))
-                    {
-                        throw new InvalidOperationException("图片识别模型缺失，请完整解压程序文件夹。");
-                    }
-                    return File.ReadAllBytes(path);
-                });
             }
         }
 
@@ -56,7 +48,7 @@ namespace QuickTranslate
         private static extern IntPtr TessBaseAPICreate();
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-        private static extern int TessBaseAPIInit5(IntPtr engine, byte[] data, int dataSize,
+        private static extern int TessBaseAPIInit5(IntPtr engine, SafeMemoryMappedViewHandle data, int dataSize,
             string language, int mode, IntPtr configurations, int configurationCount, IntPtr names,
             IntPtr values, UIntPtr variableCount, int setOnlyNonDebugParameters);
 
@@ -100,15 +92,32 @@ namespace QuickTranslate
             {
                 throw new InvalidOperationException("无法加载图片识别组件，请检查 Visual C++ x64 运行库。");
             }
-            byte[] data = model.Data.Value;
+            string path = Path.Combine(Directory, model.Language + ".traineddata");
+            if (!File.Exists(path))
+            {
+                throw new InvalidOperationException("图片识别模型缺失，请完整解压程序文件夹。");
+            }
             IntPtr engine = TessBaseAPICreate();
             try
             {
-                const int lstmOnly = 1;
-                if (TessBaseAPIInit5(engine, data, data.Length, model.Language, lstmOnly, IntPtr.Zero,
-                    0, IntPtr.Zero, IntPtr.Zero, UIntPtr.Zero, 0) != 0)
+                using (var file = File.OpenRead(path))
                 {
-                    throw new InvalidOperationException("无法启动图片识别，请检查程序文件是否完整。");
+                    if (file.Length == 0 || file.Length > int.MaxValue)
+                    {
+                        throw new InvalidOperationException("图片识别模型文件无效，请完整解压程序文件夹。");
+                    }
+                    int size = (int)file.Length;
+                    using (var mapping = MemoryMappedFile.CreateFromFile(file, null, size,
+                        MemoryMappedFileAccess.Read, HandleInheritability.None, true))
+                    using (var view = mapping.CreateViewAccessor(0, size, MemoryMappedFileAccess.Read))
+                    {
+                        const int lstmOnly = 1;
+                        if (TessBaseAPIInit5(engine, view.SafeMemoryMappedViewHandle, size, model.Language,
+                            lstmOnly, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, UIntPtr.Zero, 0) != 0)
+                        {
+                            throw new InvalidOperationException("无法启动图片识别，请检查程序文件是否完整。");
+                        }
+                    }
                 }
 
                 TessBaseAPISetPageSegMode(engine, pageSegMode);

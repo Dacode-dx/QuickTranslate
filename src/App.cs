@@ -22,8 +22,8 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("轻译")]
 [assembly: AssemblyDescription("Windows 桌面文字与图片翻译")]
-[assembly: AssemblyVersion("1.6.21.0")]
-[assembly: AssemblyFileVersion("1.6.21.0")]
+[assembly: AssemblyVersion("1.6.23.0")]
+[assembly: AssemblyFileVersion("1.6.23.0")]
 
 namespace QuickTranslate
 {
@@ -66,27 +66,41 @@ namespace QuickTranslate
         [STAThread]
         private static void Main(string[] args)
         {
+            bool updateHelper = args.FirstOrDefault() == UpdateInstaller.ApplyArgument;
+            bool startInTray = args.Contains(UserSettings.TrayArgument);
+            string exitDetails = "reason=returned";
+            DiagnosticLog.Info("process.start", "version=" + ReleaseUpdate.CurrentVersion +
+                " mode=" + (updateHelper ? "update-helper" : startInTray ? "tray" : "window"));
+            AppDomain.CurrentDomain.UnhandledException += (sender, argsForError) =>
+                DiagnosticLog.Error("process.unhandled", argsForError.ExceptionObject as Exception);
             try
             {
-                if (args.FirstOrDefault() == UpdateInstaller.ApplyArgument)
+                if (updateHelper)
                 {
+                    exitDetails = "reason=update-helper";
                     UpdateInstaller.Apply(args);
                     return;
                 }
-                if (!UpdateInstaller.WaitForInstallation(args)) return;
-                bool startInTray = args.Contains(UserSettings.TrayArgument);
+                if (!UpdateInstaller.WaitForInstallation(args))
+                {
+                    exitDetails = "reason=update-lock-timeout";
+                    return;
+                }
                 bool firstInstance;
                 using (var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\QuickTranslate.ShowWindow"))
                 using (var instance = new Mutex(true, UpdateInstaller.InstanceMutex, out firstInstance))
                 {
                     if (!firstInstance)
                     {
+                        exitDetails = "reason=instance-already-running";
                         if (!startInTray) showWindow.Set();
                         return;
                     }
 
                     ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
                     var application = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
+                    application.DispatcherUnhandledException += (sender, error) =>
+                        DiagnosticLog.Error("app.dispatcher_exception", error.Exception);
                     using (Stream xaml = Assembly.GetExecutingAssembly().GetManifestResourceStream("MainWindow.xaml"))
                     {
                         var app = new App((Window)XamlReader.Load(xaml));
@@ -96,7 +110,9 @@ namespace QuickTranslate
                             if (app.closed) return;
                             if (UpdateInstaller.Complete(args))
                             {
-                                if (UpdateInstaller.Failed(args))
+                                bool failed = UpdateInstaller.Failed(args);
+                                DiagnosticLog.Info("update.restarted", "rollback=" + failed);
+                                if (failed)
                                     MessageBox.Show("更新失败，已恢复原版本。", "轻译更新", MessageBoxButton.OK, MessageBoxImage.Warning);
                             }
                             else if (app.settings.CheckUpdatesOnStartup)
@@ -113,16 +129,8 @@ namespace QuickTranslate
                         }, null, Timeout.Infinite, false);
                         try
                         {
-                            if (startInTray)
-                            {
-                                new WindowInteropHelper(app.window).EnsureHandle();
-                                app.trayIcon.Visible = true;
-                                application.Run();
-                            }
-                            else
-                            {
-                                application.Run(app.window);
-                            }
+                            int code = app.Run(application, startInTray);
+                            exitDetails = "reason=dispatcher-ended code=" + code;
                         }
                         finally
                         {
@@ -133,8 +141,62 @@ namespace QuickTranslate
             }
             catch (Exception error)
             {
+                exitDetails = "reason=exception";
+                DiagnosticLog.Error("process.failed", error);
                 MessageBox.Show(error.GetBaseException().Message, "轻译启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
             }
+            finally { DiagnosticLog.Info("process.exit", exitDetails); }
+        }
+
+        private int Run(Application application, bool startInTray)
+        {
+            var heartbeat = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMinutes(2) };
+            heartbeat.Tick += (sender, args) => DiagnosticLog.Info("app.heartbeat",
+                "window=" + window.IsVisible + " tray=" + trayIcon.Visible);
+            application.SessionEnding += (sender, args) =>
+                DiagnosticLog.Info("app.session_ending", "reason=" + args.ReasonSessionEnding);
+
+            bool observingPower = false;
+            bool observingSession = false;
+            try
+            {
+                SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                observingPower = true;
+                SystemEvents.SessionSwitch += OnSessionSwitch;
+                observingSession = true;
+            }
+            catch (Exception error) { DiagnosticLog.Error("system.events_unavailable", error); }
+
+            heartbeat.Start();
+            try
+            {
+                if (!startInTray) return application.Run(window);
+                new WindowInteropHelper(window).EnsureHandle();
+                trayIcon.Visible = true;
+                DiagnosticLog.Info("tray.ready");
+                return application.Run();
+            }
+            finally
+            {
+                heartbeat.Stop();
+                try
+                {
+                    if (observingPower) SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                    if (observingSession) SystemEvents.SessionSwitch -= OnSessionSwitch;
+                }
+                catch (Exception error) { DiagnosticLog.Error("system.events_cleanup_failed", error); }
+            }
+        }
+
+        private static void OnPowerModeChanged(object sender, PowerModeChangedEventArgs args)
+        {
+            if (args.Mode == PowerModes.Suspend || args.Mode == PowerModes.Resume)
+                DiagnosticLog.Info("system.power", "mode=" + args.Mode);
+        }
+
+        private static void OnSessionSwitch(object sender, SessionSwitchEventArgs args)
+        {
+            DiagnosticLog.Info("system.session", "reason=" + args.Reason);
         }
 
         private App(Window shell)
@@ -152,7 +214,11 @@ namespace QuickTranslate
                 Reveal();
                 await EditSettingsAsync();
             });
-            trayMenu.Items.Add("退出轻译", null, (sender, args) => window.Close());
+            trayMenu.Items.Add("退出轻译", null, (sender, args) =>
+            {
+                DiagnosticLog.Info("tray.exit");
+                window.Close();
+            });
             var icon = System.Drawing.Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
             using (Stream iconData = Assembly.GetExecutingAssembly().GetManifestResourceStream("QuickTranslate.ico"))
             {
@@ -173,6 +239,7 @@ namespace QuickTranslate
             };
             window.Closed += (sender, args) =>
             {
+                DiagnosticLog.Info("window.closed");
                 trayIcon.Dispose();
                 trayMenu.Dispose();
                 if (icon != null) icon.Dispose();
@@ -194,7 +261,7 @@ namespace QuickTranslate
                 if (args.ClickCount == 2) ToggleMaximize();
                 else window.DragMove();
             };
-            Find<Button>("CloseButton").Click += (sender, args) => HideToTray();
+            Find<Button>("CloseButton").Click += (sender, args) => HideToTray("titlebar");
             window.Deactivated += (sender, args) => HideIfInactive();
             window.Activated += (sender, args) => UpdateAnimationLayer();
             Find<Button>("SwapButton").Click += (sender, args) => SwitchLanguages();
@@ -240,14 +307,13 @@ namespace QuickTranslate
             };
             window.SourceInitialized += (sender, args) => RegisterShortcuts();
             window.Loaded += (sender, args) => input.Focus();
-            LocalDictionary.WarmUp();
             window.PreviewKeyDown += HandleKey;
             window.KeyDown += (sender, args) =>
             {
                 if (!settings.HideOnEscape || args.Key != Key.Escape || args.IsRepeat ||
                     Keyboard.Modifiers != ModifierKeys.None) return;
                 args.Handled = true;
-                HideToTray();
+                HideToTray("escape");
             };
             window.AllowDrop = true;
             window.PreviewDragOver += HandleDrag;
@@ -276,6 +342,7 @@ namespace QuickTranslate
                     else await TranslateClipboardAsync();
                 }));
             });
+            DiagnosticLog.Info("shortcuts.registered", "success=" + shortcuts.IsInstalled);
 
             window.Closed += (sender, args) =>
             {
@@ -341,6 +408,7 @@ namespace QuickTranslate
                 catch (Exception error)
                 {
                     if (!UpdateWindow.IsUpdateError(error)) throw;
+                    if (!check.IsCancellationRequested) DiagnosticLog.Error("update.check_failed", error);
                 }
                 finally { startupUpdateCheck = null; }
             }
@@ -368,7 +436,11 @@ namespace QuickTranslate
             try
             {
                 var update = new UpdateWindow(owner, window, release, !window.IsVisible);
-                if (ShowModal(update.ShowDialog) == true) Application.Current.Shutdown();
+                if (ShowModal(update.ShowDialog) == true)
+                {
+                    DiagnosticLog.Info("update.shutdown", "version=" + release.Version);
+                    Application.Current.Shutdown();
+                }
             }
             finally { shortcuts.Paused = wasPaused; }
         }
@@ -377,7 +449,7 @@ namespace QuickTranslate
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool ShowWindow(IntPtr windowHandle, int command);
 
-        private void HideToTray()
+        private void HideToTray(string reason)
         {
             trayIcon.Visible = true;
             IntPtr handle = new WindowInteropHelper(window).Handle;
@@ -388,6 +460,7 @@ namespace QuickTranslate
                 ShowWindow(handle, swHide);
             }
             window.Hide();
+            DiagnosticLog.Info("window.hidden", "reason=" + reason + " tray=" + trayIcon.Visible);
         }
 
         private void UpdateAnimationLayer()
@@ -408,13 +481,14 @@ namespace QuickTranslate
                 {
                     if (window.Topmost && settings.AnimateOnDeactivate)
                     {
-                        HideToTray();
+                        HideToTray("focus-loss-animated");
                     }
                     else
                     {
                         trayIcon.Visible = true;
                         Desktop.HideWindowWithoutActivation(new WindowInteropHelper(window).Handle);
                         window.Hide();
+                        DiagnosticLog.Info("window.hidden", "reason=focus-loss tray=" + trayIcon.Visible);
                     }
                 }
             }));
@@ -439,6 +513,7 @@ namespace QuickTranslate
 
         private void Reveal()
         {
+            bool wasHidden = !window.IsVisible;
             UpdateAnimationLayer();
             trayIcon.Visible = false;
             window.Show();
@@ -447,6 +522,7 @@ namespace QuickTranslate
                 SystemCommands.RestoreWindow(window);
             }
             window.Activate();
+            if (wasHidden) DiagnosticLog.Info("window.shown");
         }
 
         private async Task TranslateClipboardAsync()
@@ -542,9 +618,10 @@ namespace QuickTranslate
                 await Task.Delay(140);
                 if (!closed) crop = Desktop.Capture();
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 if (closed) return;
+                DiagnosticLog.Error("capture.failed", error);
                 Reveal();
                 SetStatus("无法截取屏幕，请尝试打开已保存的图片。", true);
             }
@@ -725,14 +802,6 @@ namespace QuickTranslate
 
                 var source = (Language)from.SelectedItem;
                 var target = (Language)to.SelectedItem;
-                string entry = await Task.Run(() => LocalDictionary.Lookup(original, source, target), work.Token);
-                if (work.IsCancellationRequested) return;
-                if (entry != null)
-                {
-                    output.Text = skipBlankLines ? Translation.RestoreWhitespace(original, entry) : entry;
-                    SetStatus("本地词典 · CC-CEDICT");
-                    return;
-                }
                 SetStatus(service.Name + " · 正在翻译…");
                 string result = await Translation.TranslateAsync(original, source, target,
                     service, channelSettings.Get(service), skipBlankLines, work.Token);
