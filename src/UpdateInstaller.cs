@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net.Http;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,31 +28,50 @@ namespace QuickTranslate
             CancellationToken cancellation)
         {
             string stage = Path.Combine(InstallDirectory, StagePrefix + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(stage);
+            string phase = "stage_create";
+            var timer = Stopwatch.StartNew();
+            DiagnosticLog.Info("update.prepare.begin", "version=" + release.Version + " package=" + release.PackageName);
             try
             {
+                Directory.CreateDirectory(stage);
                 string zip = Path.Combine(stage, "release.zip");
+                phase = "download";
+                timer.Restart();
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation))
                 {
                     timeout.CancelAfter(TimeSpan.FromMinutes(3));
                     await release.DownloadAsync(zip, progress, timeout.Token).ConfigureAwait(false);
                     progress.Report(null);
+                    LogPhase("update.prepare.download", "success", timer, null);
+                    phase = "extract_validate";
+                    timer.Restart();
                     await Task.Run(() => Extract(zip, stage, release.Number, timeout.Token), timeout.Token)
                         .ConfigureAwait(false);
+                    LogPhase("update.prepare.extract", "success", timer, null);
                 }
                 cancellation.ThrowIfCancellationRequested();
                 File.Delete(zip);
+                phase = "stage_helper";
+                timer.Restart();
                 string helper = Path.Combine(stage, HelperName);
                 File.Copy(Executable, helper);
                 File.WriteAllText(Path.Combine(stage, "target.txt"), Path.GetFileName(Executable));
+                LogPhase("update.prepare.helper", "success", timer, null);
+                phase = "start_helper";
+                timer.Restart();
                 using (var current = Process.GetCurrentProcess())
                 using (var process = Start(helper, ApplyArgument + " " + current.Id + TraySwitch(startInTray)))
                 {
                     if (process == null) throw new IOException("无法启动更新程序。");
                 }
+                LogPhase("update.prepare.complete", "success", timer, null);
             }
-            catch
+            catch (Exception error)
             {
+                string code = error is OperationCanceledException && !cancellation.IsCancellationRequested
+                    ? "timeout"
+                    : ResultCode(error);
+                LogPhase("update.prepare.failed", "failure phase=" + phase, timer, code);
                 TryDelete(stage);
                 throw;
             }
@@ -103,9 +123,14 @@ namespace QuickTranslate
         {
             string stage = InstallDirectory;
             if (!IsStageName(Path.GetFileName(stage)) || Path.GetFileName(Executable) != HelperName) return;
+            DiagnosticLog.Info("update.apply.begin", "result=started");
             using (var installation = new Mutex(false, InstallMutex))
             {
-                if (!Acquire(installation, 15000)) return;
+                if (!Acquire(installation, 15000))
+                {
+                    DiagnosticLog.Info("update.apply.lock", "result=failure code=timeout");
+                    return;
+                }
                 try { ApplyPackage(args, stage); }
                 finally { installation.ReleaseMutex(); }
             }
@@ -133,8 +158,10 @@ namespace QuickTranslate
         private static void ApplyPackage(string[] args, string stage)
         {
             string target = null;
+            string phase = "validate";
             bool startInTray = args.Contains(UserSettings.TrayArgument);
             var installed = new System.Collections.Generic.List<InstalledFile>();
+            var timer = Stopwatch.StartNew();
             try
             {
                 string parent = Path.GetDirectoryName(stage);
@@ -149,20 +176,43 @@ namespace QuickTranslate
                 {
                     if (!WaitForExit(processId, 15000)) throw new IOException("轻译没有及时退出。");
                     if (!Acquire(instance, 0)) throw new IOException("轻译仍在运行。");
-                    try { ReplaceFiles(parent, stage, targetName, installed); }
+                    phase = "replace_files";
+                    timer.Restart();
+                    try
+                    {
+                        ReplaceFiles(parent, stage, targetName, installed);
+                        LogPhase("update.apply.replace", "success", timer, null);
+                    }
                     finally { instance.ReleaseMutex(); }
                 }
 
+                phase = "restart";
+                timer.Restart();
                 if (!Restart(target, stage, startInTray, false))
                     throw new IOException("新版轻译启动失败。");
+                LogPhase("update.apply.complete", "success", timer, null);
             }
             catch (Exception error)
             {
+                LogPhase("update.apply.failed", "failure phase=" + phase, timer, ResultCode(error));
                 string detail = error.Message;
+                bool rollbackSucceeded = true;
+                timer.Restart();
                 try { RestoreFiles(installed); }
-                catch (IOException restoreError) { detail += "\n" + restoreError.Message; }
-                catch (UnauthorizedAccessException restoreError) { detail += "\n" + restoreError.Message; }
-                if (target != null && installed.Count == 0 && Restart(target, stage, startInTray, true)) return;
+                catch (Exception restoreError)
+                {
+                    rollbackSucceeded = false;
+                    detail += "\n" + restoreError.Message;
+                    LogPhase("update.apply.rollback", "failure", timer, ResultCode(restoreError));
+                }
+                if (rollbackSucceeded)
+                    LogPhase("update.apply.rollback", "success", timer, null);
+                if (rollbackSucceeded && target != null && installed.Count == 0 &&
+                    Restart(target, stage, startInTray, true))
+                {
+                    DiagnosticLog.Info("update.apply.recovery", "result=old_version_started");
+                    return;
+                }
                 System.Windows.MessageBox.Show("无法完成更新。\n\n" + detail + "\n\n更新文件位于 " + stage,
                     "轻译更新", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
             }
@@ -213,28 +263,50 @@ namespace QuickTranslate
 
         private static bool Restart(string target, string stage, bool startInTray, bool failed)
         {
-            if (!File.Exists(target)) return false;
+            var timer = Stopwatch.StartNew();
+            bool succeeded = false;
+            string code = "unexpected";
             string stageName = Path.GetFileName(stage);
             try
             {
+                if (!File.Exists(target))
+                {
+                    code = "missing_target";
+                    return false;
+                }
                 using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, ReadyName(stageName)))
                 using (var current = Process.GetCurrentProcess())
                 using (var child = Start(target, FinishArgument + " " + stageName + " " + current.Id +
                     TraySwitch(startInTray) + (failed ? " " + FailedArgument : "")))
                 {
-                    if (child == null) return false;
+                    if (child == null)
+                    {
+                        code = "process_start_failed";
+                        return false;
+                    }
                     for (int attempt = 0; attempt < 60; attempt++)
                     {
-                        if (ready.WaitOne(250)) return true;
-                        if (child.HasExited) return false;
+                        if (ready.WaitOne(250))
+                        {
+                            succeeded = true;
+                            code = null;
+                            return true;
+                        }
+                        if (child.HasExited)
+                        {
+                            code = "process_exited_early";
+                            return false;
+                        }
                     }
                     try { child.Kill(); }
                     catch (InvalidOperationException) { if (!child.HasExited) throw; }
                     child.WaitForExit(5000);
+                    code = "startup_timeout";
                     return false;
                 }
             }
-            catch (System.ComponentModel.Win32Exception) { return false; }
+            catch (System.ComponentModel.Win32Exception) { code = "process_start_failed"; return false; }
+            finally { LogPhase("update.restart", succeeded ? "success" : "failure", timer, code); }
         }
 
         public static bool Complete(string[] args)
@@ -247,14 +319,35 @@ namespace QuickTranslate
             {
                 using (var ready = EventWaitHandle.OpenExisting(ReadyName(args[1]))) ready.Set();
             }
-            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                DiagnosticLog.Info("update.finish", "result=failure code=ready_event_missing");
+                return false;
+            }
+
+            DiagnosticLog.Info("update.finish", "result=ready_signaled");
 
             Task.Run(() =>
             {
-                if (!WaitForExit(helperId, 20000)) return;
-                if (File.Exists(Path.Combine(stage, HelperName)) && File.Exists(Path.Combine(stage, "target.txt")) &&
-                    (File.GetAttributes(stage) & FileAttributes.ReparsePoint) == 0)
-                    TryDelete(stage);
+                var timer = Stopwatch.StartNew();
+                try
+                {
+                    if (!WaitForExit(helperId, 20000))
+                    {
+                        LogPhase("update.finish.helper_exit", "failure", timer, "timeout");
+                        return;
+                    }
+                    LogPhase("update.finish.helper_exit", "success", timer, null);
+                    if (File.Exists(Path.Combine(stage, HelperName)) && File.Exists(Path.Combine(stage, "target.txt")) &&
+                        (File.GetAttributes(stage) & FileAttributes.ReparsePoint) == 0)
+                        TryDelete(stage);
+                    else
+                        DiagnosticLog.Info("update.finish.cleanup", "result=skipped code=stage_validation_failed");
+                }
+                catch (Exception error)
+                {
+                    DiagnosticLog.Info("update.finish.cleanup", "result=failure code=" + ResultCode(error));
+                }
             });
             return true;
         }
@@ -298,11 +391,43 @@ namespace QuickTranslate
                 value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
         }
 
-        private static void TryDelete(string path)
+        private static bool TryDelete(string path)
         {
-            try { Directory.Delete(path, true); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                DiagnosticLog.Info("update.stage_cleanup", "result=success");
+                return true;
+            }
+            catch (IOException error)
+            {
+                DiagnosticLog.Info("update.stage_cleanup", "result=failure code=" + ResultCode(error));
+                return false;
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                DiagnosticLog.Info("update.stage_cleanup", "result=failure code=" + ResultCode(error));
+                return false;
+            }
+        }
+
+        private static void LogPhase(string name, string result, Stopwatch timer, string code)
+        {
+            string details = "result=" + result + " elapsed_ms=" + timer.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture);
+            if (!string.IsNullOrEmpty(code)) details += " code=" + code;
+            DiagnosticLog.Info(name, details);
+        }
+
+        private static string ResultCode(Exception error)
+        {
+            if (error is OperationCanceledException) return "cancelled";
+            if (error is TimeoutException) return "timeout";
+            if (error is InvalidDataException) return "invalid_package";
+            if (error is UnauthorizedAccessException) return "access_denied";
+            if (error is HttpRequestException) return "network_failure";
+            if (error is IOException) return "io_failure";
+            if (error is System.ComponentModel.Win32Exception) return "process_failure";
+            return "unexpected";
         }
 
         private sealed class InstalledFile

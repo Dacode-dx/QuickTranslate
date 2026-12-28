@@ -25,15 +25,43 @@ namespace QuickTranslate
 
         public readonly Version Number;
         public string Version { get { return FormatVersion(Number); } }
-        private readonly string tag;
+        private readonly Uri packageAddress;
+        public string PackageName { get; private set; }
 
-        private ReleaseUpdate(Version version, string tag)
+        private ReleaseUpdate(Version version, PackageAsset package)
         {
             Number = version;
-            this.tag = tag;
+            packageAddress = package.Address;
+            PackageName = package.Name;
         }
 
         public static async Task<ReleaseUpdate> CheckAsync(CancellationToken token)
+        {
+            DiagnosticLog.Info("update.check.start", "current=" + CurrentVersion);
+            try
+            {
+                var release = await CheckReleaseAsync(token).ConfigureAwait(false);
+                DiagnosticLog.Info("update.check.completed", release == null
+                    ? "available=false"
+                    : "available=true version=" + release.Version + " package=" + release.PackageName);
+                return release;
+            }
+            catch (OperationCanceledException error)
+            {
+                if (token.IsCancellationRequested)
+                    DiagnosticLog.Info("update.check.cancelled");
+                else
+                    DiagnosticLog.Error("update.check.failed", error);
+                throw;
+            }
+            catch (Exception error)
+            {
+                DiagnosticLog.Error("update.check.failed", error);
+                throw;
+            }
+        }
+
+        private static async Task<ReleaseUpdate> CheckReleaseAsync(CancellationToken token)
         {
             using (var response = await Client.GetAsync(Latest, HttpCompletionOption.ResponseHeadersRead, token)
                 .ConfigureAwait(false))
@@ -59,13 +87,17 @@ namespace QuickTranslate
                     throw new HttpRequestException("The GitHub release tag is not a version number.");
 
                 version = new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision));
-                return version > InstalledVersion ? new ReleaseUpdate(version, tag) : null;
+                if (version <= InstalledVersion) return null;
+
+                // Confirm that the release has a usable Windows x64 package before showing an update prompt.
+                var package = await FindPackageAsync(tag, token).ConfigureAwait(false);
+                return new ReleaseUpdate(version, package);
             }
         }
 
         public async Task DownloadAsync(string destination, IProgress<double?> progress, CancellationToken token)
         {
-            var address = await FindPackageAsync(token).ConfigureAwait(false);
+            var address = packageAddress;
             for (int redirects = 0; redirects <= 3; redirects++)
             {
                 using (var response = await Client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, token)
@@ -105,7 +137,7 @@ namespace QuickTranslate
             throw new HttpRequestException("GitHub download redirected too many times.");
         }
 
-        private async Task<Uri> FindPackageAsync(CancellationToken token)
+        private static async Task<PackageAsset> FindPackageAsync(string tag, CancellationToken token)
         {
             var assetsPage = new Uri(Latest, ReleasesPath + "/expanded_assets/" + tag);
             using (var response = await Client.GetAsync(assetsPage, token).ConfigureAwait(false))
@@ -124,10 +156,18 @@ namespace QuickTranslate
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var canonical = links.FirstOrDefault(path => path.EndsWith("/QuickTranslate-Windows-x64.zip",
                     StringComparison.OrdinalIgnoreCase));
-                if (canonical != null) return new Uri(Latest, canonical);
-                if (links.Length == 1) return new Uri(Latest, links[0]);
+                if (canonical != null) return CreatePackageAsset(canonical);
+                if (links.Length == 1) return CreatePackageAsset(links[0]);
                 throw new InvalidDataException("此版本没有可识别的 Windows x64 便携包。");
             }
+        }
+
+        private static PackageAsset CreatePackageAsset(string path)
+        {
+            var address = new Uri(Latest, path);
+            if (!IsSecureAddress(address) || !string.Equals(address.Host, Latest.Host, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("GitHub 返回了无效的便携包地址。");
+            return new PackageAsset(address, Uri.UnescapeDataString(address.Segments[address.Segments.Length - 1]));
         }
 
         private static bool IsSecureAddress(Uri address)
@@ -138,6 +178,18 @@ namespace QuickTranslate
         private static string FormatVersion(Version version)
         {
             return version.ToString(version.Revision > 0 ? 4 : 3);
+        }
+
+        private sealed class PackageAsset
+        {
+            public readonly Uri Address;
+            public readonly string Name;
+
+            public PackageAsset(Uri address, string name)
+            {
+                Address = address;
+                Name = name;
+            }
         }
     }
 }

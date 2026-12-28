@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows;
@@ -101,6 +103,49 @@ namespace QuickTranslate
             };
             AutomationProperties.SetLiveSetting(updateStatus, AutomationLiveSetting.Polite);
             layout.Children.Add(updateStatus);
+            var logRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            layout.Children.Add(logRow);
+            var logLabel = new TextBlock
+            {
+                Text = "诊断日志", Width = 110, VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(logLabel, Dock.Left);
+            logRow.Children.Add(logLabel);
+            var openLogs = AddButton(logRow, owner, "打开日志文件夹", "Action", Dock.Right);
+            openLogs.Height = 30;
+            openLogs.Click += (sender, args) =>
+            {
+                try
+                {
+                    string localData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                    if (string.IsNullOrEmpty(localData))
+                        localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    if (string.IsNullOrEmpty(localData) || !Path.IsPathRooted(localData))
+                    {
+                        updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                        updateStatus.Text = "无法确定日志文件夹位置。";
+                        return;
+                    }
+                    string logDirectory = Path.Combine(localData, "QuickTranslate", "logs");
+                    Directory.CreateDirectory(logDirectory);
+                    using (Process.Start(new ProcessStartInfo
+                    {
+                        FileName = logDirectory,
+                        UseShellExecute = true,
+                        Verb = "open"
+                    })) { }
+                }
+                catch (Exception error)
+                {
+                    if (!(error is IOException) && !(error is UnauthorizedAccessException) &&
+                        !(error is InvalidOperationException) && !(error is System.ComponentModel.Win32Exception) &&
+                        !(error is ArgumentException) && !(error is NotSupportedException) &&
+                        !(error is System.Security.SecurityException))
+                        throw;
+                    updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                    updateStatus.Text = "无法打开日志文件夹，请检查当前 Windows 用户的权限。";
+                }
+            };
             var updateLifetime = new CancellationTokenSource();
             Closed += (sender, args) => { updateLifetime.Cancel(); updateLifetime.Dispose(); };
             checkNow.Click += async (sender, args) =>
@@ -122,7 +167,9 @@ namespace QuickTranslate
                     if (!UpdateWindow.IsUpdateError(error)) throw;
                     if (token.IsCancellationRequested) return;
                     updateStatus.Foreground = (Brush)owner.FindResource("Error");
-                    updateStatus.Text = "检查更新失败，请稍后重试或检查 GitHub 连接。";
+                    updateStatus.Text = error is InvalidDataException
+                        ? error.Message
+                        : "检查更新失败，请稍后重试或检查 GitHub 连接。";
                 }
                 finally { if (!token.IsCancellationRequested) checkNow.IsEnabled = true; }
             };
