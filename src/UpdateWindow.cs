@@ -20,9 +20,8 @@ namespace QuickTranslate
             Width = 390;
             FontFamily = theme.FontFamily;
             FontSize = 13;
-            Foreground = theme.Foreground;
-            Background = theme.Background;
             Icon = theme.Icon;
+            WindowTheme.Attach(this, theme);
 
             var layout = new StackPanel { Margin = new Thickness(20, 16, 20, 16) };
             Content = layout;
@@ -64,7 +63,7 @@ namespace QuickTranslate
                 work = cancellation;
                 download.IsEnabled = false;
                 later.Content = "取消下载";
-                status.Foreground = (System.Windows.Media.Brush)theme.FindResource("Muted");
+                status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
                 status.Text = "正在下载更新…";
                 progress.Visibility = Visibility.Visible;
                 progress.IsIndeterminate = true;
@@ -84,7 +83,7 @@ namespace QuickTranslate
                 catch (Exception error)
                 {
                     if (!IsUpdateError(error) && !cancellation.IsCancellationRequested) throw;
-                    status.Foreground = (System.Windows.Media.Brush)theme.FindResource("Error");
+                    status.SetResourceReference(TextBlock.ForegroundProperty, "Error");
                     status.Text = GetErrorMessage(error);
                 }
                 finally

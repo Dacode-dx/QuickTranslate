@@ -6,7 +6,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using Microsoft.Win32;
 
 namespace QuickTranslate
@@ -103,22 +102,22 @@ namespace QuickTranslate
             SizeToContent = SizeToContent.Height;
             FontFamily = owner.FontFamily;
             FontSize = 14;
-            Background = owner.Background;
-            Foreground = owner.Foreground;
             var theme = owner.Owner ?? owner;
+            WindowTheme.Attach(this, theme);
             var formFieldStyle = (Style)theme.FindResource("FormField");
 
             var layout = new StackPanel { Margin = new Thickness(22, 18, 22, 20) };
             Content = layout;
             bool appIdOptional = service.Channel == Channel.NiuTrans;
-            layout.Children.Add(new TextBlock
+            var instructions = new TextBlock
             {
                 Text = appIdOptional
                     ? "只填 API Key 即可使用单密钥接口。使用 V2 接口时，请填写同一应用的 AppID 和 API Key。"
                     : "填写" + service.Name + "官方申请的凭据。凭据仅保存在当前 Windows 用户下。",
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = (Brush)theme.FindResource("Muted")
-            });
+                TextWrapping = TextWrapping.Wrap
+            };
+            instructions.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            layout.Children.Add(instructions);
 
             var saved = settings.Get(service);
             var id = new TextBox { Height = 32, VerticalContentAlignment = VerticalAlignment.Center, Style = formFieldStyle };
@@ -133,9 +132,9 @@ namespace QuickTranslate
 
             var feedback = new TextBlock
             {
-                Foreground = (Brush)theme.FindResource("Error"),
                 Margin = new Thickness(0, 9, 0, 0), TextWrapping = TextWrapping.Wrap
             };
+            feedback.SetResourceReference(TextBlock.ForegroundProperty, "Error");
             layout.Children.Add(feedback);
             var actions = new StackPanel
             {

@@ -9,7 +9,10 @@ namespace QuickTranslate
     internal static class LanguageDetection
     {
         private static readonly Regex Letters = new Regex(@"\p{L}");
+        private static readonly Regex Words = new Regex(@"\p{L}+");
         private static readonly Regex ShortAsciiWord = new Regex(@"\A[^\p{L}]*[A-Za-z]{1,6}[^\p{L}]*\z");
+        private static readonly Regex LatinLetterCharacters = new Regex(
+            @"[\u0041-\u024F\u1E00-\u1EFF\u2C60-\u2C7F\uA720-\uA7FF\uAB30-\uAB6F\uFF21-\uFF3A\uFF41-\uFF5A]");
         private static readonly Regex Han = new Regex(@"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]");
         private static readonly Regex Kana = new Regex(@"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff9d]");
         private static readonly Regex Hangul = new Regex(@"[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]");
@@ -160,13 +163,26 @@ namespace QuickTranslate
                 if (string.IsNullOrEmpty(windowsTag) && ShortAsciiWord.IsMatch(text)) return "en";
             }
 
-            string modelTag = DetectWithModel(text);
+            ModelResult modelResult = DetectWithModelAll(text);
+            string modelTag = modelResult == null ? null : modelResult.Language;
 
             if (likelyChinese)
             {
                 if (windowsTag == "ja" && modelTag == "ja" && hanCount == letterCount) return "ja";
                 return modelTag == "zh-tw" ? "zh-TW" : "zh-CN";
             }
+
+            if (IsMostlyLatin(text, letterCount))
+            {
+                if (!HasEnoughLatinContext(text, letterCount) || !IsConfident(modelResult))
+                {
+                    if (modelResult == null || string.Equals(modelTag, windowsTag,
+                        StringComparison.OrdinalIgnoreCase))
+                        return windowsTag;
+                    return null;
+                }
+            }
+
             return string.IsNullOrEmpty(modelTag) ? windowsTag : modelTag;
         }
 
@@ -204,6 +220,60 @@ namespace QuickTranslate
             lock (model)
             {
                 return model.Detect(text);
+            }
+        }
+
+        private static ModelResult DetectWithModelAll(string text)
+        {
+            var model = Model.Value;
+            lock (model)
+            {
+                ModelResult result = null;
+                double secondProbability = 0;
+                foreach (var candidate in model.DetectAll(text))
+                {
+                    if (result == null)
+                    {
+                        result = new ModelResult(candidate.Language, candidate.Probability);
+                    }
+                    else
+                    {
+                        secondProbability = candidate.Probability;
+                        break;
+                    }
+                }
+
+                if (result != null) result.SecondProbability = secondProbability;
+                return result;
+            }
+        }
+
+        private static bool IsMostlyLatin(string text, int letterCount)
+        {
+            return 5 * LatinLetterCharacters.Matches(text).Count >= 4 * letterCount;
+        }
+
+        private static bool HasEnoughLatinContext(string text, int letterCount)
+        {
+            return letterCount >= 12 && Words.Matches(text).Count >= 3;
+        }
+
+        private static bool IsConfident(ModelResult result)
+        {
+            return result != null && result.Probability >= 0.65 &&
+                result.Probability - result.SecondProbability >= 0.20;
+        }
+
+        private sealed class ModelResult
+        {
+            public readonly string Language;
+            public readonly double Probability;
+            public double SecondProbability;
+
+            public ModelResult(string language, double probability)
+            {
+                Language = language;
+                Probability = probability;
             }
         }
 

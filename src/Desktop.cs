@@ -42,7 +42,19 @@ namespace QuickTranslate
             if (transaction != IntPtr.Zero) EndDeferWindowPos(transaction);
         }
 
-        public static async Task<string> ReadClipboardTextAsync(CancellationToken token)
+        internal sealed class ClipboardContent
+        {
+            public readonly string Text;
+            public readonly BitmapSource Image;
+
+            public ClipboardContent(string text, BitmapSource image)
+            {
+                Text = text;
+                Image = image;
+            }
+        }
+
+        public static async Task<ClipboardContent> ReadClipboardAsync(CancellationToken token)
         {
             const int maxAttempts = 6;
             for (int attempt = 1; ; attempt++)
@@ -50,7 +62,7 @@ namespace QuickTranslate
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    return Clipboard.GetText();
+                    return ReadClipboardContent(Clipboard.GetDataObject());
                 }
                 catch (ExternalException)
                 {
@@ -58,6 +70,17 @@ namespace QuickTranslate
                 }
                 await Task.Delay(30, token);
             }
+        }
+
+        private static ClipboardContent ReadClipboardContent(IDataObject data)
+        {
+            if (data == null) return new ClipboardContent(null, null);
+            var text = data.GetData(DataFormats.UnicodeText) as string;
+            if (!string.IsNullOrWhiteSpace(text)) return new ClipboardContent(text, null);
+
+            var image = data.GetData(DataFormats.Bitmap) as BitmapSource;
+            if (image != null && !image.IsFrozen) image.Freeze();
+            return new ClipboardContent(null, image);
         }
 
         public static BitmapSource Capture()

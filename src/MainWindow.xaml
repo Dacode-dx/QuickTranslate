@@ -10,27 +10,35 @@
     <SolidColorBrush x:Key="ResultSurface" Color="#F0F4ED"/>
     <SolidColorBrush x:Key="Ink" Color="#202B25"/>
     <SolidColorBrush x:Key="Muted" Color="#526258"/>
-    <SolidColorBrush x:Key="Stroke" Color="#C9D1C6"/>
+    <SolidColorBrush x:Key="Stroke" Color="#819285"/>
     <SolidColorBrush x:Key="Divider" Color="#DDE3D9"/>
     <SolidColorBrush x:Key="Accent" Color="#255743"/>
     <SolidColorBrush x:Key="AccentTint" Color="#E3ECE2"/>
     <SolidColorBrush x:Key="Focus" Color="#3B735D"/>
     <SolidColorBrush x:Key="Selection" Color="#A7CBB7"/>
+    <SolidColorBrush x:Key="SelectedSurface" Color="#F0F4ED"/>
+    <SolidColorBrush x:Key="HighlightSurface" Color="#E3ECE2"/>
+    <SolidColorBrush x:Key="SelectionText" Color="#202B25"/>
+    <SolidColorBrush x:Key="HighlightInk" Color="#202B25"/>
+    <SolidColorBrush x:Key="PrimaryInk" Color="#FFFFFF"/>
     <SolidColorBrush x:Key="Error" Color="#A62F3B"/>
+    <SolidColorBrush x:Key="DisabledSurface" Color="#E8E9E4"/>
+    <SolidColorBrush x:Key="DisabledInk" Color="#5C655E"/>
+    <SolidColorBrush x:Key="DisabledStroke" Color="#C9D1C6"/>
 
     <Style x:Key="KeyboardFocus">
       <Setter Property="Control.Template">
         <Setter.Value>
           <ControlTemplate>
-            <Border Margin="-2" CornerRadius="9" BorderBrush="{StaticResource Focus}" BorderThickness="2"/>
+            <Border Margin="-2" CornerRadius="9" BorderBrush="{DynamicResource Focus}" BorderThickness="2"/>
           </ControlTemplate>
         </Setter.Value>
       </Setter>
     </Style>
     <Style x:Key="Action" TargetType="Button">
-      <Setter Property="Background" Value="{StaticResource Surface}"/>
-      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Stroke}"/>
+      <Setter Property="Background" Value="{DynamicResource Surface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Height" Value="36"/>
       <Setter Property="Padding" Value="12,0"/>
@@ -42,18 +50,21 @@
             <Border x:Name="ButtonBorder" CornerRadius="7" Background="{TemplateBinding Background}"
                     BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
                     Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+              <ContentPresenter x:Name="Content" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                TextElement.Foreground="{TemplateBinding Foreground}" RecognizesAccessKey="True"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="ButtonBorder" Property="Opacity" Value="0.92"/>
-                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{StaticResource Focus}"/>
+                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{DynamicResource Focus}"/>
               </Trigger>
               <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="ButtonBorder" Property="Opacity" Value="0.82"/>
+                <Setter TargetName="ButtonBorder" Property="Background" Value="{DynamicResource Selection}"/>
+                <Setter TargetName="Content" Property="TextElement.Foreground" Value="{DynamicResource SelectionText}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="ButtonBorder" Property="Opacity" Value="0.45"/>
+                <Setter TargetName="ButtonBorder" Property="Background" Value="{DynamicResource DisabledSurface}"/>
+                <Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{DynamicResource DisabledStroke}"/>
+                <Setter TargetName="Content" Property="TextElement.Foreground" Value="{DynamicResource DisabledInk}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -61,9 +72,9 @@
       </Setter>
     </Style>
     <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Action}">
-      <Setter Property="Background" Value="{StaticResource Accent}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
-      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="Background" Value="{DynamicResource Accent}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+      <Setter Property="Foreground" Value="{DynamicResource PrimaryInk}"/>
       <Setter Property="Height" Value="39"/>
       <Setter Property="Padding" Value="15,0"/>
     </Style>
@@ -75,26 +86,31 @@
     </Style>
     <Style x:Key="WindowAction" TargetType="Button" BasedOn="{StaticResource Action}">
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="Padding" Value="0"/>
       <Setter Property="Width" Value="28"/>
       <Setter Property="Height" Value="26"/>
       <Style.Triggers>
         <Trigger Property="IsMouseOver" Value="True">
-          <Setter Property="Background" Value="{StaticResource AccentTint}"/>
-          <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+          <Setter Property="Background" Value="{DynamicResource AccentTint}"/>
+          <Setter Property="Foreground" Value="{DynamicResource HighlightInk}"/>
         </Trigger>
       </Style.Triggers>
     </Style>
     <Style x:Key="FormField" TargetType="Control">
-      <Setter Property="Background" Value="{StaticResource Surface}"/>
-      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource Stroke}"/>
+      <Setter Property="Background" Value="{DynamicResource Surface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Style.Triggers>
         <Trigger Property="IsKeyboardFocusWithin" Value="True">
-          <Setter Property="BorderBrush" Value="{StaticResource Focus}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Focus}"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Background" Value="{DynamicResource DisabledSurface}"/>
+          <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource DisabledStroke}"/>
         </Trigger>
       </Style.Triggers>
     </Style>
@@ -105,6 +121,7 @@
         <Setter.Value>
           <Style TargetType="ComboBoxItem">
             <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ComboBoxItem">
@@ -113,10 +130,12 @@
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsSelected" Value="True">
-                      <Setter TargetName="Item" Property="Background" Value="{StaticResource ResultSurface}"/>
+                      <Setter TargetName="Item" Property="Background" Value="{DynamicResource SelectedSurface}"/>
+                      <Setter Property="Foreground" Value="{DynamicResource HighlightInk}"/>
                     </Trigger>
                     <Trigger Property="IsHighlighted" Value="True">
-                      <Setter TargetName="Item" Property="Background" Value="{StaticResource AccentTint}"/>
+                      <Setter TargetName="Item" Property="Background" Value="{DynamicResource HighlightSurface}"/>
+                      <Setter Property="Foreground" Value="{DynamicResource HighlightInk}"/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -144,10 +163,10 @@
                                 ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                 ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
               <Path Margin="0,0,10,0" HorizontalAlignment="Right" VerticalAlignment="Center" IsHitTestVisible="False"
-                    Stroke="{StaticResource Muted}" StrokeThickness="1.3" StrokeLineJoin="Round" Data="M 0,0 L 3,3 L 6,0"/>
+                    Stroke="{DynamicResource Muted}" StrokeThickness="1.3" StrokeLineJoin="Round" Data="M 0,0 L 3,3 L 6,0"/>
               <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True"
                      PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
-                <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Stroke}" BorderThickness="1"
+                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1"
                         CornerRadius="6" Padding="2" MinWidth="{TemplateBinding ActualWidth}"
                         MaxHeight="{TemplateBinding MaxDropDownHeight}">
                   <ScrollViewer VerticalScrollBarVisibility="Auto" CanContentScroll="True">
@@ -158,10 +177,15 @@
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Focus}"/>
+                <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource Focus}"/>
               </Trigger>
               <Trigger Property="IsDropDownOpen" Value="True">
-                <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Focus}"/>
+                <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource Focus}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Field" Property="Background" Value="{DynamicResource DisabledSurface}"/>
+                <Setter TargetName="Field" Property="BorderBrush" Value="{DynamicResource DisabledStroke}"/>
+                <Setter Property="Foreground" Value="{DynamicResource DisabledInk}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -179,45 +203,46 @@
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Style.Triggers>
         <Trigger Property="IsKeyboardFocusWithin" Value="True">
-          <Setter Property="BorderBrush" Value="{StaticResource Focus}"/>
+          <Setter Property="BorderBrush" Value="{DynamicResource Focus}"/>
         </Trigger>
       </Style.Triggers>
     </Style>
     <Style x:Key="EditorLabel" TargetType="TextBlock">
       <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style x:Key="Editor" TargetType="TextBox">
       <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Padding" Value="11,9"/>
       <Setter Property="FontSize" Value="15"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
       <Setter Property="AcceptsReturn" Value="True"/>
       <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
-      <Setter Property="SelectionBrush" Value="{StaticResource Selection}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource Selection}"/>
+      <Setter Property="SelectionTextBrush" Value="{DynamicResource SelectionText}"/>
       <Setter Property="SpellCheck.IsEnabled" Value="False"/>
     </Style>
     <Style x:Key="EditorHint" TargetType="TextBlock">
       <Setter Property="Margin" Value="12,10,12,0"/>
       <Setter Property="FontSize" Value="13"/>
-      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
       <Setter Property="IsHitTestVisible" Value="False"/>
       <Setter Property="TextWrapping" Value="Wrap"/>
       <Setter Property="Visibility" Value="Collapsed"/>
     </Style>
   </Window.Resources>
 
-  <Border BorderBrush="{StaticResource Stroke}" BorderThickness="1">
+  <Border BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
     <Grid>
       <Grid.RowDefinitions>
         <RowDefinition Height="35"/>
         <RowDefinition Height="*"/>
       </Grid.RowDefinitions>
 
-      <Grid x:Name="TitleBar" Background="{StaticResource Canvas}">
+      <Grid x:Name="TitleBar" Background="{DynamicResource Canvas}">
         <Image x:Name="BrandIcon" Width="20" Height="20" HorizontalAlignment="Left"
                Margin="11,0,0,0" IsHitTestVisible="False"/>
         <TextBlock Margin="37,0,0,0" VerticalAlignment="Center" Text="轻译"
@@ -244,7 +269,7 @@
           <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Stroke}" BorderThickness="1" CornerRadius="8">
+        <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="8">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="35"/>
@@ -267,13 +292,13 @@
                         Margin="7,0,0,0" TabIndex="2" AutomationProperties.Name="译文语言"/>
             </StackPanel>
             <Button x:Name="SwapButton" Grid.ColumnSpan="3" HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Style="{StaticResource WindowAction}" Background="{StaticResource AccentTint}"
-                    Foreground="{StaticResource Accent}" ToolTip="交换语言" TabIndex="1" AutomationProperties.Name="交换语言">
+                    Style="{StaticResource WindowAction}" Background="{DynamicResource AccentTint}"
+                    Foreground="{DynamicResource HighlightInk}" ToolTip="交换语言" TabIndex="1" AutomationProperties.Name="交换语言">
               <Path Width="14" Height="12" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
                     Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                     Data="M 1,4 H 15 M 11,0 L 15,4 L 11,8 M 15,12 H 1 M 5,8 L 1,12 L 5,16"/>
             </Button>
-            <Border Grid.ColumnSpan="3" Height="1" VerticalAlignment="Bottom" Background="{StaticResource Divider}"
+            <Border Grid.ColumnSpan="3" Height="1" VerticalAlignment="Bottom" Background="{DynamicResource Divider}"
                     IsHitTestVisible="False"/>
 
             <Border Grid.Row="1" Style="{StaticResource EditorPane}">
@@ -293,8 +318,8 @@
                 </TextBlock>
               </Grid>
             </Border>
-            <Border Grid.Row="1" Grid.Column="1" Background="{StaticResource Divider}"/>
-            <Border Grid.Row="1" Grid.Column="2" Background="{StaticResource ResultSurface}" CornerRadius="0,0,7,0"
+            <Border Grid.Row="1" Grid.Column="1" Background="{DynamicResource Divider}"/>
+            <Border Grid.Row="1" Grid.Column="2" Background="{DynamicResource ResultSurface}" CornerRadius="0,0,7,0"
                     Style="{StaticResource EditorPane}">
               <TextBox x:Name="OutputText" Style="{StaticResource Editor}" IsReadOnly="True" TabIndex="4"
                        AutomationProperties.Name="译文内容"/>
@@ -303,7 +328,7 @@
         </Border>
 
         <Grid Grid.Row="1" Margin="2,0,0,0">
-          <TextBlock x:Name="CountText" Text="0 字符" Foreground="{StaticResource Muted}"
+          <TextBlock x:Name="CountText" Text="0 字符" Foreground="{DynamicResource Muted}"
                      FontSize="11" VerticalAlignment="Center"/>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
             <Button x:Name="ClearButton" Style="{StaticResource EditorAction}" Content="清空" TabIndex="5"
@@ -311,13 +336,13 @@
             <Button x:Name="CopyButton" Style="{StaticResource EditorAction}" Margin="5,0,0,0"
                     Content="复制" ToolTip="复制译文" TabIndex="6" AutomationProperties.Name="复制译文"/>
             <Button x:Name="TranslateButton" Style="{StaticResource EditorAction}" Margin="5,0,0,0"
-                    Background="{StaticResource Accent}" BorderBrush="{StaticResource Accent}" Foreground="White"
+                    Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Foreground="{DynamicResource PrimaryInk}"
                     Content="翻译" FontWeight="SemiBold" ToolTip="翻译 (Ctrl+Enter)" TabIndex="7"
                     AutomationProperties.Name="翻译" AutomationProperties.AcceleratorKey="Ctrl+Enter"/>
           </StackPanel>
         </Grid>
 
-        <Grid Grid.Row="2" Margin="2,0,2,0" TextBlock.Foreground="{StaticResource Muted}" TextBlock.FontSize="11">
+        <Grid Grid.Row="2" Margin="2,0,2,0" TextBlock.Foreground="{DynamicResource Muted}" TextBlock.FontSize="11">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>

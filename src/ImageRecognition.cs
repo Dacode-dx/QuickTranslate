@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
@@ -15,6 +16,7 @@ namespace QuickTranslate
 {
     internal static class ImageRecognition
     {
+        public const int MinimumAutomaticTranslationConfidence = 50;
         private const string EastAsianCharacters = @"[\u3001-\u30ff\u3400-\u9fff\uf900-\ufaff\uff01-\uff60]";
         private static readonly Regex Han = new Regex(@"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]");
         private static readonly Regex EastAsianSpacing = new Regex(
@@ -22,9 +24,22 @@ namespace QuickTranslate
 
         private static readonly MethodInfo AsTask = typeof(WindowsRuntimeSystemExtensions).GetMethods()
             .Single(method => method.Name == "AsTask" && method.IsGenericMethodDefinition &&
-                method.GetParameters().Length == 1 && method.GetParameters()[0].ParameterType.IsGenericType &&
+                method.GetParameters().Length == 2 && method.GetParameters()[0].ParameterType.IsGenericType &&
+                method.GetParameters()[1].ParameterType == typeof(CancellationToken) &&
                 method.GetParameters()[0].ParameterType.GetGenericTypeDefinition().FullName ==
                     "Windows.Foundation.IAsyncOperation`1");
+
+        internal sealed class Result
+        {
+            public readonly string Text;
+            public readonly int? Confidence;
+
+            public Result(string text, int? confidence)
+            {
+                Text = text;
+                Confidence = confidence;
+            }
+        }
 
         public static BitmapSource OpenImage(string path)
         {
@@ -40,11 +55,12 @@ namespace QuickTranslate
             }
         }
 
-        public static async Task<string> ReadAsync(BitmapSource image, Language sourceLanguage)
+        public static async Task<Result> ReadAsync(BitmapSource image, Language sourceLanguage, CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             if (sourceLanguage == null || sourceLanguage == Language.English || sourceLanguage.IsChinese)
             {
-                return ReadBundled(image, sourceLanguage);
+                return ReadBundled(image, sourceLanguage, token);
             }
 
             var installed = OcrEngine.AvailableRecognizerLanguages;
@@ -71,21 +87,23 @@ namespace QuickTranslate
                 using (var bitmap = Imaging.SoftwareBitmap.CreateCopyFromBuffer(writer.DetachBuffer(),
                     Imaging.BitmapPixelFormat.Gray8, image.PixelWidth, image.PixelHeight))
                 {
-                    var result = await Await<OcrResult>(engine.RecognizeAsync(bitmap));
+                    token.ThrowIfCancellationRequested();
+                    var result = await Await<OcrResult>(engine.RecognizeAsync(bitmap), token);
                     string text = string.Join(Environment.NewLine, result.Lines.Select(line => line.Text));
-                    return sourceLanguage.Code == "ja"
-                        ? EastAsianSpacing.Replace(text, "") : text;
+                    text = sourceLanguage.Code == "ja" ? EastAsianSpacing.Replace(text, "") : text;
+                    return new Result(text, null);
                 }
             }
         }
 
-        private static string ReadBundled(BitmapSource image, Language source)
+        private static Result ReadBundled(BitmapSource image, Language source, CancellationToken token)
         {
             image = ToGrayscale(image, 4096);
             byte[] pixels = CopyPixels(image);
-            var result = ReadBundledPixels(image, pixels, source);
+            var result = ReadBundledPixels(image, pixels, source, token);
+            token.ThrowIfCancellationRequested();
             if (result.Confidence >= 65 || image.PixelHeight > 160 || image.PixelWidth > 1024 ||
-                image.PixelWidth < 2 * image.PixelHeight) return result.Text;
+                image.PixelWidth < 2 * image.PixelHeight) return new Result(result.Text, result.Confidence);
 
             var band = FindDarkBand(pixels, image.PixelWidth, image.PixelHeight);
             if (!band.IsEmpty)
@@ -93,8 +111,10 @@ namespace QuickTranslate
                 var enlarged = ToGrayscale(new CroppedBitmap(image, band), 4096, 2.0);
                 var inverted = CopyPixels(enlarged);
                 for (int i = 0; i < inverted.Length; i++) inverted[i] = (byte)(255 - inverted[i]);
-                var retry = ReadBundledPixels(enlarged, inverted, source);
-                if (retry.Confidence >= 65 && retry.Text.Any(char.IsLetterOrDigit)) return retry.Text;
+                var retry = ReadBundledPixels(enlarged, inverted, source, token);
+                token.ThrowIfCancellationRequested();
+                if (retry.Confidence >= 65 && retry.Text.Any(char.IsLetterOrDigit))
+                    return new Result(retry.Text, retry.Confidence);
             }
 
             // Light lettering on textured buttons can be lost among darker borders and shadows.
@@ -102,12 +122,17 @@ namespace QuickTranslate
             for (int i = 0; i < pixels.Length; i++) pixels[i] = pixels[i] >= lightTextThreshold ? (byte)0 : (byte)255;
             var highContrast = BitmapSource.Create(image.PixelWidth, image.PixelHeight, image.DpiX, image.DpiY,
                 PixelFormats.Gray8, null, pixels, image.PixelWidth);
-            var lightText = ReadBundledPixels(highContrast, pixels, source);
-            return lightText.Confidence >= 75 && lightText.Text.Any(char.IsLetterOrDigit) ? lightText.Text : result.Text;
+            var lightText = ReadBundledPixels(highContrast, pixels, source, token);
+            token.ThrowIfCancellationRequested();
+            var selected = lightText.Confidence >= 75 && lightText.Text.Any(char.IsLetterOrDigit)
+                ? lightText : result;
+            return new Result(selected.Text, selected.Confidence);
         }
 
-        private static TesseractRecognition.Result ReadBundledPixels(BitmapSource image, byte[] pixels, Language source)
+        private static TesseractRecognition.Result ReadBundledPixels(BitmapSource image, byte[] pixels, Language source,
+            CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             int width = image.PixelWidth;
             int height = image.PixelHeight;
 
@@ -122,6 +147,7 @@ namespace QuickTranslate
             if (chinese.Confidence < 70 && width <= 180 && height <= 52 &&
                 chinese.Text.Split('\n').Count(line => line.Trim().Length > 1) <= 1)
             {
+                token.ThrowIfCancellationRequested();
                 // Short Chinese labels can benefit from a second pass as one enlarged line.
                 var enlarged = ToGrayscale(image, 4096, 3.0);
                 var retry = TesseractRecognition.Read(model, CopyPixels(enlarged), enlarged.PixelWidth,
@@ -134,6 +160,7 @@ namespace QuickTranslate
             bool likelyChinese = hanCount >= 2 && 2 * hanCount >= letterCount && chinese.Confidence >= 60;
             if (source == null && !likelyChinese)
             {
+                token.ThrowIfCancellationRequested();
                 var english = TesseractRecognition.Read(TesseractRecognition.English, pixels, width, height);
                 if (english.Text.Length > 0 && (hanCount == 0 || chinese.Confidence < english.Confidence))
                     return english;
@@ -201,9 +228,9 @@ namespace QuickTranslate
         }
 
         // Resolve the projected WinRT interface at runtime when built with the in-box Framework compiler.
-        private static Task<T> Await<T>(object operation)
+        private static Task<T> Await<T>(object operation, CancellationToken token)
         {
-            return (Task<T>)AsTask.MakeGenericMethod(typeof(T)).Invoke(null, new[] { operation });
+            return (Task<T>)AsTask.MakeGenericMethod(typeof(T)).Invoke(null, new[] { operation, (object)token });
         }
     }
 }

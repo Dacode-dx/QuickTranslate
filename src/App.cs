@@ -9,6 +9,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
@@ -38,6 +39,7 @@ namespace QuickTranslate
         private readonly TextBox output;
         private readonly ComboBox from;
         private readonly ComboBox to;
+        private readonly Button translateButton;
         private readonly ChannelSettings channelSettings = new ChannelSettings();
         private readonly UserSettings settings = new UserSettings();
         private readonly TextBlock status;
@@ -202,10 +204,12 @@ namespace QuickTranslate
         private App(Window shell)
         {
             window = shell;
+            WindowTheme.Attach(window);
             input = Find<TextBox>("InputText");
             output = Find<TextBox>("OutputText");
             from = Find<ComboBox>("FromLanguage");
             to = Find<ComboBox>("ToLanguage");
+            translateButton = Find<Button>("TranslateButton");
             status = Find<TextBlock>("StatusText");
             var trayMenu = new Forms.ContextMenuStrip();
             trayMenu.Items.Add("打开轻译", null, (sender, args) => Reveal());
@@ -274,7 +278,7 @@ namespace QuickTranslate
                 input.Focus();
                 SetStatus("就绪");
             };
-            Find<Button>("TranslateButton").Click += async (sender, args) => await TranslateAsync();
+            translateButton.Click += async (sender, args) => await TranslateOrCancelAsync();
             Find<Button>("CopyButton").Click += (sender, args) => CopyResult();
             input.TextChanged += (sender, args) =>
             {
@@ -532,19 +536,25 @@ namespace QuickTranslate
             Reveal();
             try
             {
-                string clipboardText = await Desktop.ReadClipboardTextAsync(work.Token);
+                SetStatus("正在读取剪贴板…");
+                var clipboard = await Desktop.ReadClipboardAsync(work.Token);
                 if (work.IsCancellationRequested) return;
-                if (string.IsNullOrWhiteSpace(clipboardText))
+                if (clipboard.Image != null)
                 {
-                    SetStatus("剪贴板没有文字。请先复制文字，再按 F5。");
+                    await RecognizeAsync(clipboard.Image);
+                    return;
+                }
+                if (clipboard.Text == null)
+                {
+                    SetStatus("剪贴板没有可用的文字或图片。");
                     input.Focus();
                     return;
                 }
                 SetRecognitionImage(null);
-                SetInput(clipboardText);
+                SetInput(clipboard.Text);
                 output.Clear();
                 SetStatus("正在识别语言…");
-                var detected = await DetectSourceAsync(clipboardText, work.Token);
+                var detected = await DetectSourceAsync(clipboard.Text, work.Token);
                 if (detected == null)
                 {
                     ReportUndetectedLanguage();
@@ -561,7 +571,7 @@ namespace QuickTranslate
             }
             catch (ExternalException)
             {
-                if (!work.IsCancellationRequested) SetStatus("无法读取剪贴板，请再按一次 F5。", true);
+                if (!work.IsCancellationRequested) SetStatus("无法读取剪贴板，请再按一次剪贴板翻译快捷键。", true);
             }
             catch (Exception)
             {
@@ -585,7 +595,8 @@ namespace QuickTranslate
             if (e.Key == Key.Enter && !(e.OriginalSource is ComboBoxItem))
             {
                 e.Handled = true;
-                await TranslateAsync();
+                if (!e.IsRepeat) await TranslateOrCancelAsync();
+                return;
             }
             if (e.Key == Key.V && input.IsKeyboardFocusWithin)
             {
@@ -667,7 +678,7 @@ namespace QuickTranslate
             try
             {
                 SetStatus("正在打开图片…");
-                BitmapSource image = await Task.Run(() => ImageRecognition.OpenImage(path));
+                BitmapSource image = await Task.Run(() => ImageRecognition.OpenImage(path), work.Token);
                 if (!work.IsCancellationRequested) await RecognizeAsync(image);
             }
             catch (Exception)
@@ -692,11 +703,21 @@ namespace QuickTranslate
             try
             {
                 if (!image.IsFrozen) image.Freeze();
-                string text = await Task.Run(() => ImageRecognition.ReadAsync(image, source), work.Token);
+                var token = work.Token;
+                ImageRecognition.Result recognition = await Task.Run(
+                    () => ImageRecognition.ReadAsync(image, source, token), token);
                 if (work.IsCancellationRequested) return;
+                string text = recognition.Text;
                 if (string.IsNullOrWhiteSpace(text))
                 {
                     SetStatus("未识别到文字，请确认原文语言或重新框选。", true);
+                    return;
+                }
+                SetInput(text);
+                if (recognition.Confidence.HasValue &&
+                    recognition.Confidence.Value < ImageRecognition.MinimumAutomaticTranslationConfidence)
+                {
+                    SetStatus("识别置信度较低，已暂停自动翻译。请检查原文后再翻译。", true);
                     return;
                 }
                 if (source == null)
@@ -704,7 +725,6 @@ namespace QuickTranslate
                     var detected = await DetectSourceAsync(text, work.Token);
                     if (detected == null && settings.ChineseEnglishOnly)
                     {
-                        SetInput(text);
                         ReportUndetectedLanguage();
                         return;
                     }
@@ -714,7 +734,6 @@ namespace QuickTranslate
                 {
                     SetDetectedLanguages(source);
                 }
-                SetInput(text);
                 await TranslateAsync(false);
             }
             catch (OperationCanceledException)
@@ -776,6 +795,15 @@ namespace QuickTranslate
             var target = manualTarget ? (Language)to.SelectedItem :
                 source.IsChinese ? Language.English : Language.SimplifiedChinese;
             SetLanguages(source, target);
+        }
+
+        private Task TranslateOrCancelAsync()
+        {
+            if (currentWork == null) return TranslateAsync();
+            CancelWork();
+            UpdateControls();
+            SetStatus("已取消。");
+            return Task.CompletedTask;
         }
 
         private async Task TranslateAsync(bool detectTextLanguage = true)
@@ -890,15 +918,17 @@ namespace QuickTranslate
         {
             CancelWork();
             currentWork = new CancellationTokenSource();
+            UpdateControls();
             return currentWork;
         }
 
         private void CancelWork()
         {
-            if (currentWork != null) currentWork.Cancel();
+            var work = currentWork;
             currentWork = null;
             recognizing = false;
             detectingClipboard = false;
+            if (work != null) work.Cancel();
         }
 
         private void FinishWork(CancellationTokenSource work)
@@ -908,6 +938,7 @@ namespace QuickTranslate
                 currentWork = null;
                 recognizing = false;
                 detectingClipboard = false;
+                UpdateControls();
             }
             work.Dispose();
         }
@@ -936,14 +967,22 @@ namespace QuickTranslate
 
         private void UpdateControls()
         {
-            Find<Button>("TranslateButton").IsEnabled = !string.IsNullOrWhiteSpace(input.Text);
+            bool busy = currentWork != null;
+            string action = busy ? "取消" : "翻译";
+            if (!Equals(translateButton.Content, action))
+            {
+                translateButton.Content = action;
+                translateButton.ToolTip = (busy ? "取消当前任务" : "翻译") + " (Ctrl+Enter)";
+                AutomationProperties.SetName(translateButton, busy ? "取消当前任务" : "翻译");
+            }
+            translateButton.IsEnabled = busy || !string.IsNullOrWhiteSpace(input.Text);
             Find<Button>("ClearButton").IsEnabled = input.Text.Length > 0 || recognitionImage != null;
-            Find<Button>("CopyButton").IsEnabled = output.Text.Length > 0;
+            Find<Button>("CopyButton").IsEnabled = !busy && output.Text.Length > 0;
         }
 
         private void SetStatus(string message, bool isError = false)
         {
-            status.Foreground = (Brush)window.Resources[isError ? "Error" : "Muted"];
+            status.SetResourceReference(TextBlock.ForegroundProperty, isError ? "Error" : "Muted");
             status.Text = message;
         }
     }

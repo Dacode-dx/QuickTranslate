@@ -8,7 +8,6 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
 
 namespace QuickTranslate
 {
@@ -39,8 +38,7 @@ namespace QuickTranslate
             Width = 430;
             FontFamily = owner.FontFamily;
             FontSize = 13;
-            Background = owner.Background;
-            Foreground = owner.Foreground;
+            WindowTheme.Attach(this, owner);
             this.shortcutsAvailable = shortcutsAvailable;
 
             var layout = new StackPanel { Margin = new Thickness(18, 14, 18, 14) };
@@ -81,11 +79,7 @@ namespace QuickTranslate
             };
             startup = new CheckBox { Content = "开机自启动", IsChecked = settings.IsStartupEnabled() };
             layout.Children.Add(startup);
-            var muted = (Brush)owner.FindResource("Muted");
-            layout.Children.Add(new TextBlock
-            {
-                Text = "登录 Windows 后自动进入系统托盘。", Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
-            });
+            AddHint(layout, "登录 Windows 后自动进入系统托盘。", new Thickness(20, 4, 0, 11));
             var updateRow = new DockPanel();
             layout.Children.Add(updateRow);
             var checkNow = AddButton(updateRow, owner, "检查更新", "Action", Dock.Right);
@@ -99,8 +93,9 @@ namespace QuickTranslate
             string version = "当前版本 " + ReleaseUpdate.CurrentVersion;
             var updateStatus = new TextBlock
             {
-                Text = version, Foreground = muted, Margin = new Thickness(20, 4, 0, 11), TextWrapping = TextWrapping.Wrap
+                Text = version, Margin = new Thickness(20, 4, 0, 11), TextWrapping = TextWrapping.Wrap
             };
+            updateStatus.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
             AutomationProperties.SetLiveSetting(updateStatus, AutomationLiveSetting.Polite);
             layout.Children.Add(updateStatus);
             var logRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -122,7 +117,7 @@ namespace QuickTranslate
                         localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                     if (string.IsNullOrEmpty(localData) || !Path.IsPathRooted(localData))
                     {
-                        updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                        updateStatus.SetResourceReference(TextBlock.ForegroundProperty, "Error");
                         updateStatus.Text = "无法确定日志文件夹位置。";
                         return;
                     }
@@ -142,7 +137,7 @@ namespace QuickTranslate
                         !(error is ArgumentException) && !(error is NotSupportedException) &&
                         !(error is System.Security.SecurityException))
                         throw;
-                    updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                    updateStatus.SetResourceReference(TextBlock.ForegroundProperty, "Error");
                     updateStatus.Text = "无法打开日志文件夹，请检查当前 Windows 用户的权限。";
                 }
             };
@@ -153,7 +148,7 @@ namespace QuickTranslate
                 var token = updateLifetime.Token;
                 cancelStartupUpdate();
                 checkNow.IsEnabled = false;
-                updateStatus.Foreground = muted;
+                updateStatus.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
                 updateStatus.Text = "正在检查更新…";
                 try
                 {
@@ -166,7 +161,7 @@ namespace QuickTranslate
                 {
                     if (!UpdateWindow.IsUpdateError(error)) throw;
                     if (token.IsCancellationRequested) return;
-                    updateStatus.Foreground = (Brush)owner.FindResource("Error");
+                    updateStatus.SetResourceReference(TextBlock.ForegroundProperty, "Error");
                     updateStatus.Text = error is InvalidDataException
                         ? error.Message
                         : "检查更新失败，请稍后重试或检查 GitHub 连接。";
@@ -179,10 +174,7 @@ namespace QuickTranslate
                 IsChecked = settings.HideOnDeactivate
             };
             layout.Children.Add(hideOnDeactivate);
-            layout.Children.Add(new TextBlock
-            {
-                Text = "切换到其他应用时收起到系统托盘。", Foreground = muted, Margin = new Thickness(20, 4, 0, 6)
-            });
+            AddHint(layout, "切换到其他应用时收起到系统托盘。", new Thickness(20, 4, 0, 6));
             var animateOnDeactivate = new CheckBox
             {
                 Content = "失焦时播放 Windhawk 关闭动画",
@@ -193,11 +185,7 @@ namespace QuickTranslate
             hideOnDeactivate.Checked += (sender, args) => animateOnDeactivate.IsEnabled = true;
             hideOnDeactivate.Unchecked += (sender, args) => animateOnDeactivate.IsEnabled = false;
             layout.Children.Add(animateOnDeactivate);
-            layout.Children.Add(new TextBlock
-            {
-                Text = "开启后，主窗口会保持在普通窗口上方。",
-                Foreground = muted, Margin = new Thickness(40, 4, 0, 11)
-            });
+            AddHint(layout, "开启后，主窗口会保持在普通窗口上方。", new Thickness(40, 4, 0, 11));
             var hideOnEscape = new CheckBox
             {
                 Content = "按 Esc 隐藏主窗口",
@@ -211,11 +199,7 @@ namespace QuickTranslate
                 IsChecked = settings.SkipBlankLines
             };
             layout.Children.Add(skipBlankLines);
-            layout.Children.Add(new TextBlock
-            {
-                Text = "合并空行两侧的文字请求，译文保留原有空行。",
-                Foreground = muted, Margin = new Thickness(20, 4, 0, 11)
-            });
+            AddHint(layout, "合并空行两侧的文字请求，译文保留原有空行。", new Thickness(20, 4, 0, 11));
             var chineseEnglishOnly = new CheckBox
             {
                 Content = "仅中英翻译与识字",
@@ -364,7 +348,7 @@ namespace QuickTranslate
         private void SetFeedback(string message, string brush)
         {
             feedback.Text = message;
-            feedback.Foreground = (Brush)Owner.FindResource(brush);
+            feedback.SetResourceReference(TextBlock.ForegroundProperty, brush);
             var peer = UIElementAutomationPeer.FromElement(feedback);
             if (peer != null) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
@@ -382,6 +366,13 @@ namespace QuickTranslate
                 key == Key.LeftShift || key == Key.RightShift || key == Key.LWin || key == Key.RWin;
         }
 
+        private static void AddHint(Panel layout, string text, Thickness margin)
+        {
+            var hint = new TextBlock { Text = text, Margin = margin };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+            layout.Children.Add(hint);
+        }
+
         private static Button AddButton(DockPanel row, Window owner, string label, string style, Dock dock)
         {
             var button = new Button { Content = label, Style = (Style)owner.FindResource(style), Height = 34 };
@@ -395,24 +386,12 @@ namespace QuickTranslate
             private readonly string label;
             private readonly TextBlock value;
             private readonly Border keyDisplay;
-            private readonly Brush surface;
-            private readonly Brush stroke;
-            private readonly Brush ink;
-            private readonly Brush accentTint;
-            private readonly Brush accent;
-
             public Button Edit { get; private set; }
             public Shortcut Shortcut { get; private set; }
 
             public ShortcutEditor(Window owner, string label, Shortcut shortcut)
             {
                 this.label = label;
-                surface = (Brush)owner.FindResource("Surface");
-                stroke = (Brush)owner.FindResource("Stroke");
-                ink = (Brush)owner.FindResource("Ink");
-                accentTint = (Brush)owner.FindResource("AccentTint");
-                accent = (Brush)owner.FindResource("Accent");
-
                 Margin = new Thickness(0, 0, 0, 7);
                 var caption = new TextBlock { Text = label, Width = 110, VerticalAlignment = VerticalAlignment.Center };
                 SetDock(caption, Dock.Left);
@@ -436,9 +415,9 @@ namespace QuickTranslate
             {
                 Shortcut = shortcut;
                 value.Text = shortcut.ToString().Replace("+", " + ");
-                value.Foreground = ink;
-                keyDisplay.Background = surface;
-                keyDisplay.BorderBrush = stroke;
+                value.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+                keyDisplay.SetResourceReference(Border.BackgroundProperty, "Surface");
+                keyDisplay.SetResourceReference(Border.BorderBrushProperty, "Stroke");
                 Edit.Content = "更改";
                 AutomationProperties.SetName(Edit, "更改" + label + "快捷键，当前 " + value.Text);
             }
@@ -447,9 +426,9 @@ namespace QuickTranslate
             {
                 var prefix = Shortcut.ModifierPrefix(modifiers);
                 value.Text = prefix.Length == 0 ? "请按快捷键…" : prefix.Replace("+", " + ") + "…";
-                value.Foreground = accent;
-                keyDisplay.Background = accentTint;
-                keyDisplay.BorderBrush = accent;
+                value.SetResourceReference(TextBlock.ForegroundProperty, "HighlightInk");
+                keyDisplay.SetResourceReference(Border.BackgroundProperty, "AccentTint");
+                keyDisplay.SetResourceReference(Border.BorderBrushProperty, "Accent");
                 Edit.Content = "取消录入";
                 AutomationProperties.SetName(Edit, "取消录入" + label + "快捷键");
             }
